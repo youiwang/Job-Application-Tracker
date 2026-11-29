@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "104 & Job Tracker Sync",
+  "version": "1.1.0",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": [
+    "https://*.104.com.tw/*",
+    "https://script.google.com/*",
+    "https://script.googleusercontent.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Job Tracker Sync"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.104.com.tw/job/*", "https://104.com.tw/job/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
