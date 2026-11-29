@@ -44,9 +44,9 @@ async function scoreWithGemini(scraped) {
 Score this Taiwan job using my rubric:
 - 購買力 (1-5): NT$1.8M+=5, 1.45-1.8M=4, 1.2-1.45M=3, 950K-1.2M=2, <950K=1.
 - 技術與發展 (1-5): Modern data/AI/cloud/infra ownership=5, standard prod=3, legacy=1.
-- 通勤與簽證 (1-5): Within 20 min scooter ride from Songshan District Taipei (or Hybrid/Remote)=5, 20-35 min=3, >35 min onsite=1.
+- 通勤與簽證 (1-5): Hybrid/Remote=5, onsite within 15 min scooter ride from Taiwan Television Enterprise, Ltd. (No. 10, Sec. 3, Bade Rd., Songshan Dist., Taipei City 105, Taiwan (R.O.C.))=4, onsite 15-30 min=3, onsite >30 min=1.
 - 文化與福利 (1-5): Better than 勞基法 PTO + modern office/eng culture=5, standard 勞基法=3.
-- QoL加減分 (-2 to +2): +1 for >=12-15d Day-1 PTO, +1 for Hybrid/WFH, -1 for >20min scooter commute w/o WFH, -1 for old office/strict punch-in.
+- QoL加減分 (-2 to +2): +1 for >=12-15d Day-1 PTO, +1 for Hybrid/WFH, -1 for >30min scooter commute w/o WFH, -1 for old office/strict punch-in.
 
 Job Data:
 Title: ${scraped.role}
