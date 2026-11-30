@@ -64,7 +64,25 @@ function injectButton(labelText, isSaved) {
   }
 }
 
-function openDrawer() {
+async function syncWithSheet() {
+  scrapedCache = scrape104Page();
+  if (!scrapedCache.role) return null;
+
+  const res = await chrome.runtime.sendMessage({
+    type: 'LOOKUP_JOB',
+    url: scrapedCache.link,
+    company: scrapedCache.company,
+    role: scrapedCache.role
+  });
+
+  if (res?.ok && res.found) {
+    currentRecord = res.record;
+    injectButton(`✓ ${res.record.tier || 'Saved'} (${res.record.totalScore || '-'}分)`, true);
+  }
+  return res;
+}
+
+async function openDrawer() {
   let drawer = document.getElementById('jts-drawer');
   if (!drawer) {
     drawer = document.createElement('div');
@@ -77,7 +95,19 @@ function openDrawer() {
     document.body.appendChild(drawer);
   }
   drawer.style.display = 'block';
+  drawer.innerHTML = `<div style="padding:20px;color:#475569;">⏳ 正在從 Google Sheet 讀取資料...</div>`;
+
+  // Always re-query Sheet on click so manual edits or slow page loads are never missed
+  const lookupRes = await syncWithSheet();
   renderDrawerForm(drawer);
+
+  if (lookupRes && !lookupRes.ok) {
+    const msgEl = drawer.querySelector('#jts-msg');
+    if (msgEl) {
+      msgEl.style.color = '#dc2626';
+      msgEl.textContent = '讀取 Sheet 失敗: ' + (lookupRes.error || 'Unknown error');
+    }
+  }
 }
 
 function renderDrawerForm(drawer) {
@@ -241,21 +271,13 @@ function renderDrawerForm(drawer) {
   };
 }
 
-// Initialize on 104 job detail pages
-setTimeout(async () => {
-  scrapedCache = scrape104Page();
-  if (!scrapedCache.role) return;
-
-  injectButton('+ Score & Save', false);
-  const res = await chrome.runtime.sendMessage({
-    type: 'LOOKUP_JOB',
-    url: scrapedCache.link,
-    company: scrapedCache.company,
-    role: scrapedCache.role
-  });
-
-  if (res?.ok && res.found) {
-    currentRecord = res.record;
-    injectButton(`✓ ${res.record.tier || 'Saved'} (${res.record.totalScore || '-'}分)`, true);
+// Wait until 104 Vue SPA renders <h1>, then inject button & run initial lookup
+const waitForJobHeader = setInterval(async () => {
+  const h1 = document.querySelector('h1');
+  if (h1 && h1.innerText.trim()) {
+    clearInterval(waitForJobHeader);
+    scrapedCache = scrape104Page();
+    injectButton('+ Score & Save', false);
+    await syncWithSheet();
   }
-}, 1500);
+}, 400);
