@@ -173,6 +173,11 @@ JD Text: ${jdText}
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 60000);
 
+    console.log(
+      `[JTS-Gemini] attempt ${attempt}/3 starting...`,
+      new Date().toLocaleTimeString(),
+    );
+
     try {
       res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${GEMINI_API_KEY}`,
@@ -184,28 +189,33 @@ JD Text: ${jdText}
         },
       );
       console.log(
-        "[JTS-Gemini] fetch completed",
-        attempt,
-        res.status,
-        res.statusText,
+        `[JTS-Gemini] attempt ${attempt}/3 completed: HTTP ${res.status} ${res.statusText}`,
       );
 
       if (res.status === 503 || res.status === 429) {
-        lastError = `Gemini is under high demand (HTTP ${res.status})`;
+        lastError = `Gemini is under high demand (HTTP ${res.status}, attempt ${attempt}/3)`;
         if (attempt < 3) {
-          await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+          const waitMs = attempt * 3000;
+          console.log(
+            `[JTS-Gemini] retrying in ${waitMs}ms (attempt ${attempt + 1}/3)...`,
+          );
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
           continue;
         }
       }
       break;
     } catch (err) {
-      console.error("[JTS-Gemini] fetch failed", attempt, err);
+      console.error(`[JTS-Gemini] attempt ${attempt}/3 failed:`, err);
       lastError =
         err.name === "AbortError"
-          ? "Gemini request timed out after 60 seconds"
+          ? `Gemini request timed out after 60 seconds (attempt ${attempt}/3)`
           : err.message;
       if (attempt < 3) {
-        await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+        const waitMs = attempt * 3000;
+        console.log(
+          `[JTS-Gemini] retrying in ${waitMs}ms (attempt ${attempt + 1}/3)...`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
         continue;
       }
     } finally {

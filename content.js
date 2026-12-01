@@ -1,16 +1,23 @@
 let currentRecord = null;
 let scrapedCache = null;
 
+const MESSAGE_TIMEOUT_MS = {
+  default: 75000,
+  SCORE_JD: 210000,
+};
+
 function sendRuntimeMessage(message) {
   return new Promise((resolve) => {
     console.log("[JTS] sendRuntimeMessage:", message.type);
+    const timeoutMs =
+      MESSAGE_TIMEOUT_MS[message.type] || MESSAGE_TIMEOUT_MS.default;
     const timeoutId = setTimeout(() => {
       console.error("[JTS] runtime message timed out:", message.type);
       resolve({
         ok: false,
         error: `Extension response timed out (${message.type})`,
       });
-    }, 75000);
+    }, timeoutMs);
 
     try {
       chrome.runtime.sendMessage(message, (res) => {

@@ -163,8 +163,13 @@ The model catalog may also include preview, TTS, image, robotics, and computer-u
 
 - **`AI 分析失敗: This model is currently experiencing high demand` / HTTP `503`:** Google temporarily lacks model capacity. The extension retries HTTP `503` and `429` responses three times, then returns an error. Retry later if the problem persists.
 - **`AI 分析失敗: Gemini API key is invalid or expired`:** Create or re-enable a valid Gemini API key, update `GEMINI_API_KEY` in `config.js`, reload the extension, and refresh the job page. Revoke exposed keys and never commit or share them.
+- **`AI 分析失敗: Quota exceeded for metric` (Free Tier):** You've hit the Free Tier's 20 requests/day limit. Options:
+  - **Wait**: Quota resets daily at UTC midnight.
+  - **Upgrade**: Switch to a **paid billing plan** in [Google AI Studio](https://aistudio.google.com) → Settings → Billing, then continue using the same API key.
+  - **New key**: Create a new Google Cloud project with Generative Language API enabled, then update `GEMINI_API_KEY` in `config.js` and reload the extension.
 - **Model is listed but returns `404`:** Listing a model does not guarantee that this API project, region, or key can invoke it. Use `gemini-3.5-flash` unless the model access is verified with a direct `generateContent` test.
-- **`Gemini request timed out after 60 seconds`:** The extension input is trimmed to 24,000 characters and the service-worker request has a 60-second timeout. Check network access and Gemini status, then retry.
+- **`Gemini request timed out after 60 seconds`:** This is a per-attempt timeout in the background worker. The extension retries up to 3 times on timeout / transient failures, so one analysis can take up to ~3 minutes before failing.
+- **`AI 分析失敗: Extension response timed out (SCORE_JD)`:** The content-script wait window is 210 seconds. If this still appears, reload the extension in `chrome://extensions`, press `F5` on the job page, then retry.
 - **Button stuck on `儲存中...` or `Extension context invalidated`:** Whenever you click Reload (`↻`) in `chrome://extensions`, you must press **`F5`** on any already-open 104 tabs before clicking buttons inside the drawer.
 - **`Apps Script returned non-JSON`:** Ensure your Apps Script deployment has **Who has access: Anyone** and that you selected **New version** when re-deploying after any edit to `Code.gs`.
 - **`Service Worker (無法使用)` in `chrome://extensions`:** Normal Manifest V3 idle state; it wakes up automatically whenever a 104 page loads or you click a drawer action.
