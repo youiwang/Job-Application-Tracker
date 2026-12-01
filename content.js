@@ -2,64 +2,77 @@ let currentRecord = null;
 let scrapedCache = null;
 
 function scrape104Page() {
-  const role = document.querySelector('h1')?.innerText?.trim() || '';
-  const company = document.querySelector('a[data-gtm-head="公司名稱"]')?.innerText?.trim() || '';
-  const jdText = document.querySelector('p.job-description__content')?.innerText?.trim() || '';
+  const role = document.querySelector("h1")?.innerText?.trim() || "";
+  const company =
+    document.querySelector('a[data-gtm-head="公司名稱"]')?.innerText?.trim() ||
+    "";
+  const jdText =
+    document.querySelector("p.job-description__content")?.innerText?.trim() ||
+    "";
 
-  let rawSalary = '';
-  let location = '';
-  document.querySelectorAll('.job-description-table .list-row').forEach(row => {
-    const label = row.querySelector('h3')?.innerText?.trim() || '';
-    const val = row.querySelector('.list-row__data')?.innerText?.trim() || '';
-    if (label.includes('工作待遇')) rawSalary = val;
-    if (label.includes('上班地點')) location = val;
-  });
+  let rawSalary = "";
+  let location = "";
+  document
+    .querySelectorAll(".job-description-table .list-row")
+    .forEach((row) => {
+      const label = row.querySelector("h3")?.innerText?.trim() || "";
+      const val = row.querySelector(".list-row__data")?.innerText?.trim() || "";
+      if (label.includes("工作待遇")) rawSalary = val;
+      if (label.includes("上班地點")) location = val;
+    });
 
   return {
-    link: window.location.href.split('?')[0],
-    region: 'TW',
-    visa: 'Local (TW)',
-    source: '104',
-    status: 'Wishlist',
+    link: window.location.href.split("?")[0],
+    region: "TW",
+    visa: "Local (TW)",
+    source: "104",
+    status: "Wishlist",
     role,
     company,
     rawSalary,
     location,
-    jdText
+    jdText,
   };
 }
 
 function injectButton(labelText, isSaved) {
-  if (document.getElementById('jts-trigger-btn')) {
-    const btn = document.getElementById('jts-trigger-btn');
+  if (document.getElementById("jts-trigger-btn")) {
+    const btn = document.getElementById("jts-trigger-btn");
     btn.textContent = labelText;
-    btn.style.background = isSaved ? '#059669' : '#1E3A8A';
+    btn.style.background = isSaved ? "#059669" : "#1E3A8A";
     return;
   }
 
-  const btn = document.createElement('button');
-  btn.id = 'jts-trigger-btn';
+  const btn = document.createElement("button");
+  btn.id = "jts-trigger-btn";
   btn.textContent = labelText;
   Object.assign(btn.style, {
-    marginLeft: '8px',
-    padding: '6px 14px',
-    borderRadius: '6px',
-    border: 'none',
-    background: isSaved ? '#059669' : '#1E3A8A',
-    color: '#fff',
-    fontWeight: '600',
-    fontSize: '13px',
-    cursor: 'pointer',
-    boxShadow: '0 2px 6px rgba(0,0,0,0.15)'
+    marginLeft: "8px",
+    padding: "6px 14px",
+    borderRadius: "6px",
+    border: "none",
+    background: isSaved ? "#059669" : "#1E3A8A",
+    color: "#fff",
+    fontWeight: "600",
+    fontSize: "13px",
+    cursor: "pointer",
+    boxShadow: "0 2px 6px rgba(0,0,0,0.15)",
   });
   btn.onclick = () => openDrawer();
 
   // Try placing beside 104's apply/Quick Mock buttons; fallback to fixed top-right pill
-  const applyBtn = document.querySelector('button[data-gtm-head="應徵"], .job-header__btn button');
+  const applyBtn = document.querySelector(
+    'button[data-gtm-head="應徵"], .job-header__btn button',
+  );
   if (applyBtn && applyBtn.parentElement) {
     applyBtn.parentElement.appendChild(btn);
   } else {
-    Object.assign(btn.style, { position: 'fixed', bottom: '24px', right: '24px', zIndex: '99999' });
+    Object.assign(btn.style, {
+      position: "fixed",
+      bottom: "24px",
+      right: "24px",
+      zIndex: "99999",
+    });
     document.body.appendChild(btn);
   }
 }
@@ -69,32 +82,45 @@ async function syncWithSheet() {
   if (!scrapedCache.role) return null;
 
   const res = await chrome.runtime.sendMessage({
-    type: 'LOOKUP_JOB',
+    type: "LOOKUP_JOB",
     url: scrapedCache.link,
     company: scrapedCache.company,
-    role: scrapedCache.role
+    role: scrapedCache.role,
   });
 
   if (res?.ok && res.found) {
     currentRecord = res.record;
-    injectButton(`✓ ${res.record.tier || 'Saved'} (${res.record.totalScore || '-'}分)`, true);
+    injectButton(
+      `✓ ${res.record.tier || "Saved"} (${res.record.totalScore || "-"}分)`,
+      true,
+    );
   }
   return res;
 }
 
 async function openDrawer() {
-  let drawer = document.getElementById('jts-drawer');
+  let drawer = document.getElementById("jts-drawer");
   if (!drawer) {
-    drawer = document.createElement('div');
-    drawer.id = 'jts-drawer';
+    drawer = document.createElement("div");
+    drawer.id = "jts-drawer";
     Object.assign(drawer.style, {
-      position: 'fixed', top: '0', right: '0', width: '400px', height: '100vh',
-      background: '#fff', boxShadow: '-4px 0 20px rgba(0,0,0,0.2)', zIndex: '100000',
-      padding: '18px', overflowY: 'auto', fontFamily: 'sans-serif', fontSize: '13px', color: '#1e293b'
+      position: "fixed",
+      top: "0",
+      right: "0",
+      width: "400px",
+      height: "100vh",
+      background: "#fff",
+      boxShadow: "-4px 0 20px rgba(0,0,0,0.2)",
+      zIndex: "100000",
+      padding: "18px",
+      overflowY: "auto",
+      fontFamily: "sans-serif",
+      fontSize: "13px",
+      color: "#1e293b",
     });
     document.body.appendChild(drawer);
   }
-  drawer.style.display = 'block';
+  drawer.style.display = "block";
   drawer.innerHTML = `<div style="padding:20px;color:#475569;">⏳ 正在從 Google Sheet 讀取資料...</div>`;
 
   // Always re-query Sheet on click so manual edits or slow page loads are never missed
@@ -102,10 +128,11 @@ async function openDrawer() {
   renderDrawerForm(drawer);
 
   if (lookupRes && !lookupRes.ok) {
-    const msgEl = drawer.querySelector('#jts-msg');
+    const msgEl = drawer.querySelector("#jts-msg");
     if (msgEl) {
-      msgEl.style.color = '#dc2626';
-      msgEl.textContent = '讀取 Sheet 失敗: ' + (lookupRes.error || 'Unknown error');
+      msgEl.style.color = "#dc2626";
+      msgEl.textContent =
+        "讀取 Sheet 失敗: " + (lookupRes.error || "Unknown error");
     }
   }
 }
@@ -114,22 +141,30 @@ function renderDrawerForm(drawer) {
   const data = currentRecord || {
     ...scrapedCache,
     comp: scrapedCache.rawSalary,
-    workMode: 'Onsite',
-    techStack: '',
-    scoreComp: 3, scoreTech: 3, scoreLoc: 3, scoreCult: 3, qolMod: 0,
+    workMode: "Onsite",
+    techStack: "",
+    scoreComp: 3,
+    scoreTech: 3,
+    scoreLoc: 3,
+    scoreCult: 3,
+    qolMod: 0,
     jdSummary: scrapedCache.jdText.slice(0, 300),
-    notes: ''
+    notes: "",
   };
 
-  const salaryDiffNote = currentRecord && scrapedCache.rawSalary && currentRecord.comp !== scrapedCache.rawSalary
-    ? `<div style="color:#b45309;font-size:11px;margin-top:2px;">104 頁面顯示: ${scrapedCache.rawSalary}</div>`
-    : '';
+  const salaryDiffNote =
+    currentRecord &&
+    scrapedCache.rawSalary &&
+    currentRecord.comp !== scrapedCache.rawSalary
+      ? `<div style="color:#b45309;font-size:11px;margin-top:2px;">104 頁面顯示: ${scrapedCache.rawSalary}</div>`
+      : "";
 
   drawer.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e2e8f0;padding-bottom:10px;margin-bottom:12px;">
-      <strong style="font-size:15px;color:#1E3A8A;">${currentRecord ? `編輯 Sheet 第 ${currentRecord.rowIndex} 列` : '新增至 Job Tracker'}</strong>
+      <strong style="font-size:15px;color:#1E3A8A;">${currentRecord ? `編輯 Sheet 第 ${currentRecord.rowIndex} 列` : "新增至 Job Tracker"}</strong>
       <button id="jts-close" style="border:none;background:none;font-size:18px;cursor:pointer;">✕</button>
     </div>
+    ${data.lastSynced ? `<div style="font-size:11px;color:#64748b;margin-bottom:12px;text-align:right;">最後同步: ${data.lastSynced}</div>` : ""}
 
     <button id="jts-ai-btn" style="width:100%;padding:8px;margin-bottom:12px;background:#7c3aed;color:#fff;border:none;border-radius:6px;font-weight:600;cursor:pointer;">
       ✨ 用 Gemini 自動分析 JD 並預填分數
@@ -137,23 +172,37 @@ function renderDrawerForm(drawer) {
 
     <label>目前狀態</label>
     <select id="jts-status" style="width:100%;padding:6px;margin:4px 0 10px;">
-      ${['Wishlist','Applied','OA/Take-home','1st Round','2nd Round','Final Round','Offer','Rejected','Ghosted']
-        .map(s => `<option value="${s}" ${data.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+      ${[
+        "Wishlist",
+        "Applied",
+        "OA/Take-home",
+        "1st Round",
+        "2nd Round",
+        "Final Round",
+        "Offer",
+        "Rejected",
+        "Ghosted",
+      ]
+        .map(
+          (s) =>
+            `<option value="${s}" ${data.status === s ? "selected" : ""}>${s}</option>`,
+        )
+        .join("")}
     </select>
 
     <label>公司 / 職稱</label>
-    <input id="jts-company" value="${data.company || ''}" style="width:100%;padding:6px;margin:4px 0 6px;box-sizing:border-box;" />
-    <input id="jts-role" value="${data.role || ''}" style="width:100%;padding:6px;margin:0 0 10px;box-sizing:border-box;" />
+    <input id="jts-company" value="${data.company || ""}" style="width:100%;padding:6px;margin:4px 0 6px;box-sizing:border-box;" />
+    <input id="jts-role" value="${data.role || ""}" style="width:100%;padding:6px;margin:0 0 10px;box-sizing:border-box;" />
 
     <label>薪資 / 總包 (Sheet 優先)</label>
-    <input id="jts-comp" value="${data.comp || ''}" style="width:100%;padding:6px;margin:4px 0 2px;box-sizing:border-box;" />
+    <input id="jts-comp" value="${data.comp || ""}" style="width:100%;padding:6px;margin:4px 0 2px;box-sizing:border-box;" />
     ${salaryDiffNote}
 
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0;">
-      <div><label>地點</label><input id="jts-loc" value="${data.location || ''}" style="width:100%;padding:6px;box-sizing:border-box;" /></div>
+      <div><label>地點</label><input id="jts-loc" value="${data.location || ""}" style="width:100%;padding:6px;box-sizing:border-box;" /></div>
       <div><label>工作型態</label>
         <select id="jts-mode" style="width:100%;padding:6px;">
-          ${['Onsite','Hybrid','Remote'].map(m => `<option value="${m}" ${data.workMode === m ? 'selected' : ''}>${m}</option>`).join('')}
+          ${["Onsite", "Hybrid", "Remote"].map((m) => `<option value="${m}" ${data.workMode === m ? "selected" : ""}>${m}</option>`).join("")}
         </select>
       </div>
     </div>
@@ -167,13 +216,13 @@ function renderDrawerForm(drawer) {
     </div>
 
     <label>技術棧</label>
-    <input id="jts-tech" value="${data.techStack || ''}" style="width:100%;padding:6px;margin:4px 0 10px;box-sizing:border-box;" />
+    <input id="jts-tech" value="${data.techStack || ""}" style="width:100%;padding:6px;margin:4px 0 10px;box-sizing:border-box;" />
 
     <label>評語 / 筆記</label>
-    <textarea id="jts-notes" rows="3" style="width:100%;padding:6px;margin:4px 0 10px;box-sizing:border-box;">${data.notes || ''}</textarea>
+    <textarea id="jts-notes" rows="3" style="width:100%;padding:6px;margin:4px 0 10px;box-sizing:border-box;">${data.notes || ""}</textarea>
 
     <label>JD 摘要</label>
-    <textarea id="jts-jd" rows="3" style="width:100%;padding:6px;margin:4px 0 12px;box-sizing:border-box;">${data.jdSummary || ''}</textarea>
+    <textarea id="jts-jd" rows="3" style="width:100%;padding:6px;margin:4px 0 12px;box-sizing:border-box;">${data.jdSummary || ""}</textarea>
 
     <button id="jts-save-btn" style="width:100%;padding:10px;background:#059669;color:#fff;border:none;border-radius:6px;font-weight:700;cursor:pointer;">
       💾 儲存至 Google Sheet
@@ -181,103 +230,117 @@ function renderDrawerForm(drawer) {
     <div id="jts-msg" style="margin-top:8px;font-size:12px;color:#059669;"></div>
   `;
 
-  drawer.querySelector('#jts-close').onclick = () => { drawer.style.display = 'none'; };
+  drawer.querySelector("#jts-close").onclick = () => {
+    drawer.style.display = "none";
+  };
 
-  drawer.querySelector('#jts-ai-btn').onclick = async (e) => {
+  drawer.querySelector("#jts-ai-btn").onclick = async (e) => {
     const btn = e.target;
-    const msgEl = drawer.querySelector('#jts-msg');
-    btn.textContent = '⏳ Gemini 分析中...';
+    const msgEl = drawer.querySelector("#jts-msg");
+    btn.textContent = "⏳ Gemini 分析中...";
     btn.disabled = true;
-    msgEl.textContent = '';
+    msgEl.textContent = "";
 
     try {
-      const res = await chrome.runtime.sendMessage({ type: 'SCORE_JD', scraped: scrapedCache });
+      const res = await chrome.runtime.sendMessage({
+        type: "SCORE_JD",
+        scraped: scrapedCache,
+      });
       if (res?.ok) {
         const s = res.scored;
-        if (!currentRecord) drawer.querySelector('#jts-comp').value = s.comp;
-        drawer.querySelector('#jts-mode').value = s.workMode;
-        drawer.querySelector('#jts-tech').value = s.techStack;
-        drawer.querySelector('#jts-s1').value = s.scoreComp;
-        drawer.querySelector('#jts-s2').value = s.scoreTech;
-        drawer.querySelector('#jts-s3').value = s.scoreLoc;
-        drawer.querySelector('#jts-s4').value = s.scoreCult;
-        drawer.querySelector('#jts-qol').value = s.qolMod;
-        drawer.querySelector('#jts-notes').value = s.notes;
-        drawer.querySelector('#jts-jd').value = s.jdSummary;
+        if (!currentRecord) drawer.querySelector("#jts-comp").value = s.comp;
+        drawer.querySelector("#jts-mode").value = s.workMode;
+        drawer.querySelector("#jts-tech").value = s.techStack;
+        drawer.querySelector("#jts-s1").value = s.scoreComp;
+        drawer.querySelector("#jts-s2").value = s.scoreTech;
+        drawer.querySelector("#jts-s3").value = s.scoreLoc;
+        drawer.querySelector("#jts-s4").value = s.scoreCult;
+        drawer.querySelector("#jts-qol").value = s.qolMod;
+        drawer.querySelector("#jts-notes").value = s.notes;
+        drawer.querySelector("#jts-jd").value = s.jdSummary;
       } else {
-        msgEl.style.color = '#dc2626';
-        msgEl.textContent = 'AI 分析失敗: ' + (res?.error || '未收到回應');
+        msgEl.style.color = "#dc2626";
+        msgEl.textContent = "AI 分析失敗: " + (res?.error || "未收到回應");
       }
     } catch (err) {
-      msgEl.style.color = '#dc2626';
-      msgEl.textContent = err.message.includes('context invalidated')
-        ? '擴充功能已更新，請先按 F5 重新整理此 104 網頁！'
-        : '錯誤: ' + err.message;
+      msgEl.style.color = "#dc2626";
+      msgEl.textContent = err.message.includes("context invalidated")
+        ? "擴充功能已更新，請先按 F5 重新整理此 104 網頁！"
+        : "錯誤: " + err.message;
     } finally {
       btn.disabled = false;
-      btn.textContent = '✨ 用 Gemini 自動分析 JD 並預填分數';
+      btn.textContent = "✨ 用 Gemini 自動分析 JD 並預填分數";
     }
   };
 
-  drawer.querySelector('#jts-save-btn').onclick = async (e) => {
+  drawer.querySelector("#jts-save-btn").onclick = async (e) => {
     const btn = e.target;
-    const msgEl = drawer.querySelector('#jts-msg');
-    btn.textContent = '儲存中...';
+    const msgEl = drawer.querySelector("#jts-msg");
+    btn.textContent = "儲存中...";
     btn.disabled = true;
-    msgEl.textContent = '';
+    msgEl.textContent = "";
 
     try {
       const record = {
         rowIndex: currentRecord?.rowIndex || null,
-        status: drawer.querySelector('#jts-status').value,
-        region: currentRecord?.region || 'TW',
-        visa: currentRecord?.visa || 'Local (TW)',
-        source: currentRecord?.source || '104',
+        status: drawer.querySelector("#jts-status").value,
+        region: currentRecord?.region || "TW",
+        visa: currentRecord?.visa || "Local (TW)",
+        source: currentRecord?.source || "104",
         link: scrapedCache.link,
-        company: drawer.querySelector('#jts-company').value,
-        role: drawer.querySelector('#jts-role').value,
-        comp: drawer.querySelector('#jts-comp').value,
-        location: drawer.querySelector('#jts-loc').value,
-        workMode: drawer.querySelector('#jts-mode').value,
-        scoreComp: Number(drawer.querySelector('#jts-s1').value),
-        scoreTech: Number(drawer.querySelector('#jts-s2').value),
-        scoreLoc: Number(drawer.querySelector('#jts-s3').value),
-        scoreCult: Number(drawer.querySelector('#jts-s4').value),
-        qolMod: Number(drawer.querySelector('#jts-qol').value),
-        techStack: drawer.querySelector('#jts-tech').value,
-        notes: drawer.querySelector('#jts-notes').value,
-        jdSummary: drawer.querySelector('#jts-jd').value
+        company: drawer.querySelector("#jts-company").value,
+        role: drawer.querySelector("#jts-role").value,
+        comp: drawer.querySelector("#jts-comp").value,
+        location: drawer.querySelector("#jts-loc").value,
+        workMode: drawer.querySelector("#jts-mode").value,
+        scoreComp: Number(drawer.querySelector("#jts-s1").value),
+        scoreTech: Number(drawer.querySelector("#jts-s2").value),
+        scoreLoc: Number(drawer.querySelector("#jts-s3").value),
+        scoreCult: Number(drawer.querySelector("#jts-s4").value),
+        qolMod: Number(drawer.querySelector("#jts-qol").value),
+        techStack: drawer.querySelector("#jts-tech").value,
+        notes: drawer.querySelector("#jts-notes").value,
+        jdSummary: drawer.querySelector("#jts-jd").value,
+        lastSynced: new Date().toLocaleString("zh-TW", { hour12: false }),
       };
 
-      const res = await chrome.runtime.sendMessage({ type: 'SAVE_JOB', record });
+      const res = await chrome.runtime.sendMessage({
+        type: "SAVE_JOB",
+        record,
+      });
       if (res?.ok) {
-        currentRecord = { ...record, rowIndex: res.rowIndex, tier: res.tier, totalScore: res.totalScore };
+        currentRecord = {
+          ...record,
+          rowIndex: res.rowIndex,
+          tier: res.tier,
+          totalScore: res.totalScore,
+        };
         injectButton(`✓ ${res.tier} (${res.totalScore}分)`, true);
-        msgEl.style.color = '#059669';
+        msgEl.style.color = "#059669";
         msgEl.textContent = `已同步至第 ${res.rowIndex} 列 (${res.tier} / ${res.totalScore}分)`;
       } else {
-        msgEl.style.color = '#dc2626';
-        msgEl.textContent = '儲存失敗: ' + (res?.error || '未收到回應');
+        msgEl.style.color = "#dc2626";
+        msgEl.textContent = "儲存失敗: " + (res?.error || "未收到回應");
       }
     } catch (err) {
-      msgEl.style.color = '#dc2626';
-      msgEl.textContent = err.message.includes('context invalidated')
-        ? '擴充功能已更新，請先按 F5 重新整理此 104 網頁！'
-        : '錯誤: ' + err.message;
+      msgEl.style.color = "#dc2626";
+      msgEl.textContent = err.message.includes("context invalidated")
+        ? "擴充功能已更新，請先按 F5 重新整理此 104 網頁！"
+        : "錯誤: " + err.message;
     } finally {
       btn.disabled = false;
-      btn.textContent = '💾 儲存至 Google Sheet';
+      btn.textContent = "💾 儲存至 Google Sheet";
     }
   };
 }
 
 // Wait until 104 Vue SPA renders <h1>, then inject button & run initial lookup
 const waitForJobHeader = setInterval(async () => {
-  const h1 = document.querySelector('h1');
+  const h1 = document.querySelector("h1");
   if (h1 && h1.innerText.trim()) {
     clearInterval(waitForJobHeader);
     scrapedCache = scrape104Page();
-    injectButton('+ Score & Save', false);
+    injectButton("+ Score & Save", false);
     await syncWithSheet();
   }
 }, 400);
