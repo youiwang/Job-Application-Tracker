@@ -18,7 +18,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try {
           return JSON.parse(text);
         } catch (e) {
-          throw new Error(`Invalid JSON (Status ${r.status}): ${text.slice(0, 50)}...`);
+          throw new Error(
+            `Invalid JSON (Status ${r.status}): ${text.slice(0, 50)}...`,
+          );
         }
       })
       .then((data) => sendResponse(data))
@@ -31,14 +33,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({ token: SECRET_TOKEN, record: msg.record }),
-      credentials: "omit"
+      credentials: "omit",
     })
       .then(async (r) => {
         const text = await r.text();
         try {
           return JSON.parse(text);
         } catch (e) {
-          throw new Error(`Invalid JSON (Status ${r.status}): ${text.slice(0, 50)}...`);
+          throw new Error(
+            `Invalid JSON (Status ${r.status}): ${text.slice(0, 50)}...`,
+          );
         }
       })
       .then((data) => sendResponse(data))
@@ -98,6 +102,26 @@ JD Text: ${scraped.jdText}
                 enum: ["Onsite", "Hybrid", "Remote"],
               },
               techStack: { type: "STRING" },
+              mustHaveMatch: {
+                type: "STRING",
+                description:
+                  '對照基本條件（直球），標註綠燈與黃燈匹配項，例如 "🟢 Python/Airflow/API (4y+)｜🟡 GCP 基礎"',
+              },
+              niceToHaveMatch: {
+                type: "STRING",
+                description:
+                  '對照偏好條件（變速球），標註綠燈與可用相近經驗補強的黃燈項，例如 "🟢 Docker/FastAPI｜🟡 缺 K8s（以 Docker/Nginx 補強）"',
+              },
+              redFlags: {
+                type: "STRING",
+                description:
+                  '列出完全不具備的紅燈技能（界外球），必須輸出純英文標準化技術關鍵字並以逗號分隔（例如 "Kubernetes, Kafka, Celery"，若無則輸出 "None"），以利 Google Sheet COUNTIF 精準統計高頻短板。',
+              },
+              cvAction: {
+                type: "STRING",
+                description:
+                  "條列針對此職缺的 2–3 項具體履歷調整與數據量化建議。",
+              },
               scoreComp: { type: "INTEGER" },
               scoreTech: { type: "INTEGER" },
               scoreLoc: { type: "INTEGER" },
@@ -114,6 +138,10 @@ JD Text: ${scraped.jdText}
               "comp",
               "workMode",
               "techStack",
+              "mustHaveMatch",
+              "niceToHaveMatch",
+              "redFlags",
+              "cvAction",
               "scoreComp",
               "scoreTech",
               "scoreLoc",

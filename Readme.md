@@ -13,8 +13,8 @@ A unified job application funnel and bidirectional Chrome Extension (Manifest V3
 └───────────────────────────┘                           └───────┬──────────┬───────┘
                                                                 │          │
                                   Gemini API (JSON Schema)      │          │ HTTPS GET / POST
-                                  Auto-scores JD & extracts     ▼          ▼
-                                  tech stack / commute  ┌──────────┐  ┌────────────────────┐
+                              Auto-scores JD, extracts      ▼          ▼
+                              tech stack & Gap Analysis ┌──────────┐  ┌────────────────────┐
                                                         │  Gemini  │  │ Google Apps Script │
                                                         │ 3.5 Flash│  │ Code.gs (Web App)  │
                                                         └──────────┘  └─────────┬──────────┘
@@ -31,7 +31,8 @@ A unified job application funnel and bidirectional Chrome Extension (Manifest V3
 
 1. **Single Master Funnel (`Applications` Tab):** All statuses (`Wishlist`, `Applied`, `OA/Take-home`, `1st Round`–`Final Round`, `Offer`, `Rejected`, `Ghosted`) and all regions (`TW`, `US`, `EU`, `Remote-Global`) live in one table—no copying rows between "Pending" and "Applied" tabs.
 2. **Bidirectional Read/Write Sync:** On page load, `content.js` queries your Google Sheet by normalized URL (`doGet`). If a row already exists, your **manual Sheet edits take priority** (e.g., recruiter-confirmed salary overrides raw 104 salary listings, while showing a subtle diff note).
-3. **Formula-Safe Upserts:** `Code.gs` only writes to data columns (`C:AB`), preserving auto-calculating formulas in `Tier` (`A`) and `總分` (`B`).
+3. **Formula-Safe Upserts:** `Code.gs` only writes to data columns, preserving auto-calculating formulas in `Tier` (`A`) and `總分` (`B`).
+4. **Automated Gap Analysis:** Gemini evaluates the JD against your profile to generate Must-Have (🟢/🟡), Nice-to-Have, and Red Flag (🔴) matches. `Code.gs` automatically aggregates these into a dedicated **"Skill Gap 統計"** sheet to identify high-frequency missing skills.
 
 ---
 
@@ -127,7 +128,7 @@ apps-script/                       # Paste into Google Sheet -> Extensions -> Ap
 
 1. Open any `104.com.tw/job/*` listing.
 2. The extension automatically checks your Google Sheet in the background:
-   - **New job:** Displays **`+ Score & Save`**. Click to open the side drawer, click **✨ 用 Gemini 自動分析 JD 並預填分數**, review/adjust scores, and click **💾 儲存至 Google Sheet**.
+   - **New job:** Displays **`+ Score & Save`**. Click to open the side drawer, click **✨ 用 Gemini 自動分析 JD 並預填分數** (auto-fills scores, tech stack, and **Gap Analysis**), review/adjust, and click **💾 儲存至 Google Sheet**.
    - **Existing job:** Displays **`✓ Tier A (16分)`** and loads your saved Sheet data so manual edits are preserved.
 
 ### Common Troubleshooting

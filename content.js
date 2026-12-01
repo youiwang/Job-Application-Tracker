@@ -6,9 +6,23 @@ function scrape104Page() {
   const company =
     document.querySelector('a[data-gtm-head="公司名稱"]')?.innerText?.trim() ||
     "";
-  const jdText =
+  let jdText =
     document.querySelector("p.job-description__content")?.innerText?.trim() ||
     "";
+
+  // 條件要求
+  const reqTable = document.querySelector(".job-requirement-table");
+  if (reqTable) {
+    jdText += "\n\n【條件要求】\n" + reqTable.innerText.trim();
+  }
+
+  // 福利制度
+  const welfare =
+    document.querySelector(".benefits-description") ||
+    document.querySelector(".job-benefits");
+  if (welfare) {
+    jdText += "\n\n【福利制度】\n" + welfare.innerText.trim();
+  }
 
   let rawSalary = "";
   let location = "";
@@ -143,6 +157,10 @@ function renderDrawerForm(drawer) {
     comp: scrapedCache.rawSalary,
     workMode: "Onsite",
     techStack: "",
+    mustHaveMatch: "",
+    niceToHaveMatch: "",
+    redFlags: "",
+    cvAction: "",
     scoreComp: 3,
     scoreTech: 3,
     scoreLoc: 3,
@@ -218,6 +236,18 @@ function renderDrawerForm(drawer) {
     <label>技術棧</label>
     <input id="jts-tech" value="${data.techStack || ""}" style="width:100%;padding:6px;margin:4px 0 10px;box-sizing:border-box;" />
 
+    <label>基本條件匹配</label>
+    <input id="jts-mustHaveMatch" value="${data.mustHaveMatch || ""}" style="width:100%;padding:6px;margin:4px 0 6px;box-sizing:border-box;" />
+
+    <label>加分條件匹配</label>
+    <input id="jts-niceToHaveMatch" value="${data.niceToHaveMatch || ""}" style="width:100%;padding:6px;margin:4px 0 6px;box-sizing:border-box;" />
+
+    <label>核心短板</label>
+    <input id="jts-redFlags" value="${data.redFlags || ""}" style="width:100%;padding:6px;margin:4px 0 6px;box-sizing:border-box;" />
+
+    <label>履歷調整重點</label>
+    <textarea id="jts-cvAction" rows="2" style="width:100%;padding:6px;margin:4px 0 10px;box-sizing:border-box;">${data.cvAction || ""}</textarea>
+
     <label>評語 / 筆記</label>
     <textarea id="jts-notes" rows="3" style="width:100%;padding:6px;margin:4px 0 10px;box-sizing:border-box;">${data.notes || ""}</textarea>
 
@@ -251,6 +281,12 @@ function renderDrawerForm(drawer) {
         if (!currentRecord) drawer.querySelector("#jts-comp").value = s.comp;
         drawer.querySelector("#jts-mode").value = s.workMode;
         drawer.querySelector("#jts-tech").value = s.techStack;
+        drawer.querySelector("#jts-mustHaveMatch").value =
+          s.mustHaveMatch || "";
+        drawer.querySelector("#jts-niceToHaveMatch").value =
+          s.niceToHaveMatch || "";
+        drawer.querySelector("#jts-redFlags").value = s.redFlags || "";
+        drawer.querySelector("#jts-cvAction").value = s.cvAction || "";
         drawer.querySelector("#jts-s1").value = s.scoreComp;
         drawer.querySelector("#jts-s2").value = s.scoreTech;
         drawer.querySelector("#jts-s3").value = s.scoreLoc;
@@ -299,6 +335,10 @@ function renderDrawerForm(drawer) {
         scoreCult: Number(drawer.querySelector("#jts-s4").value),
         qolMod: Number(drawer.querySelector("#jts-qol").value),
         techStack: drawer.querySelector("#jts-tech").value,
+        mustHaveMatch: drawer.querySelector("#jts-mustHaveMatch").value,
+        niceToHaveMatch: drawer.querySelector("#jts-niceToHaveMatch").value,
+        redFlags: drawer.querySelector("#jts-redFlags").value,
+        cvAction: drawer.querySelector("#jts-cvAction").value,
         notes: drawer.querySelector("#jts-notes").value,
         jdSummary: drawer.querySelector("#jts-jd").value,
         lastSynced: new Date().toLocaleString("zh-TW", { hour12: false }),
@@ -335,10 +375,21 @@ function renderDrawerForm(drawer) {
 }
 
 // Wait until 104 Vue SPA renders <h1>, then inject button & run initial lookup
-const waitForJobHeader = setInterval(async () => {
+let lastUrl = location.href;
+setInterval(async () => {
+  if (location.href !== lastUrl) {
+    lastUrl = location.href;
+    currentRecord = null;
+    const btn = document.getElementById("jts-trigger-btn");
+    if (btn) btn.remove();
+  }
+
   const h1 = document.querySelector("h1");
-  if (h1 && h1.innerText.trim()) {
-    clearInterval(waitForJobHeader);
+  if (
+    h1 &&
+    h1.innerText.trim() &&
+    !document.getElementById("jts-trigger-btn")
+  ) {
     scrapedCache = scrape104Page();
     injectButton("+ Score & Save", false);
     await syncWithSheet();

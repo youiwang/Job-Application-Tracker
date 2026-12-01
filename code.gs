@@ -15,24 +15,28 @@ const COLS = {
   visa: 9, // I: 簽證/搬遷
   comp: 10, // J: 薪資/總包
   techStack: 11, // K: 技術
-  scoreComp: 12, // L: 購買力 (1-5)
-  scoreTech: 13, // M: 技術與發展 (1-5)
-  scoreLoc: 14, // N: 通勤與簽證 (1-5)
-  scoreCult: 15, // O: 文化與福利 (1-5)
-  qolMod: 16, // P: QoL加減分 (-2~+2)
-  jdSummary: 17, // Q: JD (存檔/摘要)
-  notes: 18, // R: 評語
-  link: 19, // S: Link
-  source: 20, // T: 管道/內推
-  cvVersion: 21, // U: 履歷版本
-  appliedDate: 22, // V: 履歷寄送時間
-  oaDate: 23, // W: OA/測驗
-  round1: 24, // X: 第1面
-  round2: 25, // Y: 第2面
-  round3: 26, // Z: 第3面+
-  nextAction: 27, // AA: 下次追蹤日
-  outcome: 28, // AB: 結束原因
-  lastSynced: 29, // AC: 最後同步時間
+  mustHaveMatch: 12, // L: 基本條件匹配
+  niceToHaveMatch: 13, // M: 加分條件匹配
+  redFlags: 14, // N: 核心短板
+  cvAction: 15, // O: 履歷調整重點
+  scoreComp: 16, // P: 購買力 (1-5)
+  scoreTech: 17, // Q: 技術與發展 (1-5)
+  scoreLoc: 18, // R: 通勤與簽證 (1-5)
+  scoreCult: 19, // S: 文化與福利 (1-5)
+  qolMod: 20, // T: QoL加減分 (-2~+2)
+  jdSummary: 21, // U: JD (存檔/摘要)
+  notes: 22, // V: 評語
+  link: 23, // W: Link
+  source: 24, // X: 管道/內推
+  cvVersion: 25, // Y: 履歷版本
+  appliedDate: 26, // Z: 履歷寄送時間
+  oaDate: 27, // AA: OA/測驗
+  round1: 28, // AB: 第1面
+  round2: 29, // AC: 第2面
+  round3: 30, // AD: 第3面+
+  nextAction: 31, // AE: 下次追蹤日
+  outcome: 32, // AF: 結束原因
+  lastSynced: 33, // AG: 最後同步時間
 };
 
 function normalizeUrl(url) {
@@ -61,7 +65,7 @@ function doGet(e) {
   const targetCompany = (e.parameter.company || "").trim().toLowerCase();
   const targetRole = (e.parameter.role || "").trim().toLowerCase();
 
-  const data = sheet.getRange(4, 1, lastRow - 3, 29).getValues();
+  const data = sheet.getRange(4, 1, lastRow - 3, 33).getValues();
 
   for (let i = 0; i < data.length; i++) {
     const row = data[i];
@@ -132,4 +136,70 @@ function doPost(e) {
     tier: sheet.getRange(targetRow, COLS.tier).getValue(),
     totalScore: sheet.getRange(targetRow, COLS.totalScore).getValue(),
   });
+}
+
+function setupSkillGapSchema() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_NAME);
+
+  if (sheet.getRange("L3").getValue() !== "基本條件匹配") {
+    sheet.insertColumnsAfter(11, 4);
+    sheet
+      .getRange("L3:O3")
+      .setValues([
+        ["基本條件匹配", "加分條件匹配", "核心短板", "履歷調整重點"],
+      ]);
+
+    const formulas = [];
+    for (let i = 4; i <= 102; i++) {
+      formulas.push([`=SUM(P${i}:T${i})`]);
+    }
+    sheet.getRange("B4:B102").setFormulas(formulas);
+  }
+
+  let gapSheet = ss.getSheetByName("Skill Gap 統計");
+  if (!gapSheet) {
+    gapSheet = ss.insertSheet("Skill Gap 統計");
+    gapSheet
+      .getRange("A1:F1")
+      .setValues([
+        [
+          "目標關鍵技能",
+          "紅燈出現次數",
+          "JD 總提及次數",
+          "目前燈號",
+          "補強方式",
+          "可證明性與行動計畫",
+        ],
+      ]);
+
+    const keywords = [
+      "Kubernetes",
+      "GCP",
+      "AWS",
+      "Kafka",
+      "Redis",
+      "Celery",
+      "dbt",
+      "Spark",
+      "Terraform",
+      "System Design",
+    ];
+    const data = keywords.map((kw) => [kw]);
+    gapSheet.getRange(2, 1, keywords.length, 1).setValues(data);
+
+    const formulas = [];
+    for (let i = 2; i <= keywords.length + 1; i++) {
+      formulas.push([
+        `=COUNTIF('${SHEET_NAME}'!N:N, "*"&A${i}&"*")`,
+        `=COUNTIF('${SHEET_NAME}'!U:U, "*"&A${i}&"*")`,
+      ]);
+    }
+    gapSheet.getRange(2, 2, keywords.length, 2).setFormulas(formulas);
+
+    const rule = SpreadsheetApp.newDataValidation()
+      .requireValueInList(["🔴 紅燈", "🟡 黃燈", "🟢 綠燈"], true)
+      .build();
+    gapSheet.getRange(2, 4, keywords.length, 1).setDataValidation(rule);
+  }
 }
