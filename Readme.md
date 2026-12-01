@@ -8,7 +8,7 @@ A unified job application funnel and bidirectional Chrome Extension (Manifest V3
 
 ```text
 ┌───────────────────────────┐      chrome.runtime       ┌──────────────────────────┐
-│  104 Job Page (DOM)       │ ────────────────────────▶ │  Extension Service Worker│
+│  Job Page (104/Google)    │ ────────────────────────▶ │  Extension Service Worker│
 │  content.js + Side Drawer │ ◀──────────────────────── │  background.js           │
 └───────────────────────────┘                           └───────┬──────────┬───────┘
                                                                 │          │
@@ -107,7 +107,35 @@ apps-script/                       # Paste into Google Sheet -> Extensions -> Ap
 ### Step 2: Gemini API Key
 
 1. Go to [Google AI Studio](https://aistudio.google.com/) and create an API key under **Default Gemini Project** (Free Tier ready out of the box).
-2. `background.js` uses `gemini-3.5-flash` with `responseSchema` structured JSON output so JD scoring uses minimal tokens (~1,500–2,500 input tokens per click).
+2. Put the key in `config.js` as `GEMINI_API_KEY`.
+3. `background.js` uses `gemini-3.5-flash` with `responseSchema` structured JSON output so JD scoring uses minimal tokens (~1,500–2,500 input tokens per click).
+4. Keep `config.js` and `profile.js` local; they are excluded by `.gitignore` and must not be committed.
+
+#### Available Gemini Models
+
+The available model list is returned by the Gemini API for the configured project and can change without notice. Confirm whether a model actually accepts `generateContent` requests before changing `background.js`.
+
+**Primary model**
+
+- `gemini-3.5-flash` — used by this project; fast and suitable for structured JD analysis, but may return transient `503` high-demand responses.
+
+**Other models available to the current key**
+
+- `gemini-2.5-flash`
+- `gemini-2.5-pro`
+- `gemini-2.5-flash-lite`
+- `gemini-3.1-flash-lite`
+- `gemini-3.1-flash-lite-preview`
+- `gemini-3.1-pro-preview`
+- `gemini-3.5-flash-lite`
+- `gemini-3.6-flash`
+- `gemini-3.7-flash`
+- `gemini-3.8-flash`
+- `gemini-flash-latest`
+- `gemini-flash-lite-latest`
+- `gemini-pro-latest`
+
+The model catalog may also include preview, TTS, image, robotics, and computer-use variants. Most of these are not suitable replacements for this text-only JSON scoring workflow.
 
 ### Step 3: Load the Chrome Extension
 
@@ -133,6 +161,10 @@ apps-script/                       # Paste into Google Sheet -> Extensions -> Ap
 
 ### Common Troubleshooting
 
+- **`AI 分析失敗: This model is currently experiencing high demand` / HTTP `503`:** Google temporarily lacks model capacity. The extension retries HTTP `503` and `429` responses three times, then returns an error. Retry later if the problem persists.
+- **`AI 分析失敗: Gemini API key is invalid or expired`:** Create or re-enable a valid Gemini API key, update `GEMINI_API_KEY` in `config.js`, reload the extension, and refresh the job page. Revoke exposed keys and never commit or share them.
+- **Model is listed but returns `404`:** Listing a model does not guarantee that this API project, region, or key can invoke it. Use `gemini-3.5-flash` unless the model access is verified with a direct `generateContent` test.
+- **`Gemini request timed out after 60 seconds`:** The extension input is trimmed to 24,000 characters and the service-worker request has a 60-second timeout. Check network access and Gemini status, then retry.
 - **Button stuck on `儲存中...` or `Extension context invalidated`:** Whenever you click Reload (`↻`) in `chrome://extensions`, you must press **`F5`** on any already-open 104 tabs before clicking buttons inside the drawer.
 - **`Apps Script returned non-JSON`:** Ensure your Apps Script deployment has **Who has access: Anyone** and that you selected **New version** when re-deploying after any edit to `Code.gs`.
 - **`Service Worker (無法使用)` in `chrome://extensions`:** Normal Manifest V3 idle state; it wakes up automatically whenever a 104 page loads or you click a drawer action.

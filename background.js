@@ -59,6 +59,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 async function scoreWithGemini(scraped) {
+  if (
+    !GEMINI_API_KEY ||
+    GEMINI_API_KEY.includes("YOUR_") ||
+    GEMINI_API_KEY.includes("CHANGE_ME")
+  ) {
+    throw new Error("Gemini API key is missing. Set GEMINI_API_KEY in config.js.");
+  }
+
+  console.log("[JTS-Gemini] starting", {
+    role: scraped.role,
+    company: scraped.company,
+    jdLength: typeof scraped.jdText === "string" ? scraped.jdText.length : 0,
+  });
+  const jdText =
+    typeof scraped.jdText === "string"
+      ? scraped.jdText.slice(0, 24000)
+      : "";
   const prompt = `
 You are a technical career advisor evaluating a job posting against this candidate profile:
 ${CANDIDATE_PROFILE}
@@ -77,21 +94,16 @@ Title: ${scraped.role}
 Company: ${scraped.company}
 Raw Salary Field: ${scraped.rawSalary}
 Location: ${scraped.location}
-JD Text: ${scraped.jdText}
+JD Text: ${jdText}
 `;
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${GEMINI_API_KEY}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: "OBJECT",
-            properties: {
+  const requestBody = JSON.stringify({
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: "OBJECT",
+        properties: {
               comp: {
                 type: "STRING",
                 description:
@@ -133,29 +145,106 @@ JD Text: ${scraped.jdText}
                 description:
                   "Concise Traditional Chinese summary: [適合度亮點] + [技能落差 Gap] + [薪資預估理由]",
               },
-            },
-            required: [
-              "comp",
-              "workMode",
-              "techStack",
-              "mustHaveMatch",
-              "niceToHaveMatch",
-              "redFlags",
-              "cvAction",
-              "scoreComp",
-              "scoreTech",
-              "scoreLoc",
-              "scoreCult",
-              "qolMod",
-              "jdSummary",
-              "notes",
-            ],
-          },
         },
-      }),
+        required: [
+          "comp",
+          "workMode",
+          "techStack",
+          "mustHaveMatch",
+          "niceToHaveMatch",
+          "redFlags",
+          "cvAction",
+          "scoreComp",
+          "scoreTech",
+          "scoreLoc",
+          "scoreCult",
+          "qolMod",
+          "jdSummary",
+          "notes",
+        ],
+      },
     },
-  );
+  });
+
+  let res;
+  let lastError;
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 60000);
+
+    try {
+      res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${GEMINI_API_KEY}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: requestBody,
+        },
+      );
+      console.log(
+        "[JTS-Gemini] fetch completed",
+        attempt,
+        res.status,
+        res.statusText,
+      );
+
+      if (res.status === 503 || res.status === 429) {
+        lastError = `Gemini is under high demand (HTTP ${res.status})`;
+        if (attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+          continue;
+        }
+      }
+      break;
+    } catch (err) {
+      console.error("[JTS-Gemini] fetch failed", attempt, err);
+      lastError =
+        err.name === "AbortError"
+          ? "Gemini request timed out after 60 seconds"
+          : err.message;
+      if (attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+        continue;
+      }
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  if (!res) throw new Error(lastError || "Gemini request failed");
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error?.message || "Gemini API error");
-  return JSON.parse(data.candidates[0].content.parts[0].text);
+  console.log("[JTS-Gemini] response", {
+    ok: res.ok,
+    status: res.status,
+    hasCandidates: Array.isArray(data.candidates),
+  });
+  if (!res.ok) {
+    const apiMessage = data.error?.message || `Gemini API error (${res.status})`;
+    if (
+      res.status === 400 &&
+      (data.error?.status === "INVALID_ARGUMENT" ||
+        /api key not valid|api_key_invalid/i.test(apiMessage))
+    ) {
+      throw new Error(
+        "Gemini API key is invalid or expired. Create a new key, replace GEMINI_API_KEY in config.js, then reload the extension.",
+      );
+    }
+    throw new Error(apiMessage);
+  }
+
+  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!text) {
+    throw new Error(
+      `Gemini returned no generated text (finishReason: ${data.candidates?.[0]?.finishReason || "unknown"})`,
+    );
+  }
+
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    console.error("[JTS-Gemini] invalid JSON", text.slice(0, 500));
+    throw new Error("Gemini returned invalid JSON: " + err.message);
+  }
 }

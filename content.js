@@ -1,6 +1,105 @@
 let currentRecord = null;
 let scrapedCache = null;
 
+function sendRuntimeMessage(message) {
+  return new Promise((resolve) => {
+    console.log("[JTS] sendRuntimeMessage:", message.type);
+    const timeoutId = setTimeout(() => {
+      console.error("[JTS] runtime message timed out:", message.type);
+      resolve({
+        ok: false,
+        error: `Extension response timed out (${message.type})`,
+      });
+    }, 75000);
+
+    try {
+      chrome.runtime.sendMessage(message, (res) => {
+        clearTimeout(timeoutId);
+        const err = chrome.runtime.lastError;
+        if (err) {
+          console.error("[JTS] runtime lastError:", err.message);
+          resolve({ ok: false, error: err.message });
+          return;
+        }
+        console.log("[JTS] runtime response:", message.type, res);
+        resolve(res);
+      });
+    } catch (err) {
+      clearTimeout(timeoutId);
+      console.error("[JTS] sendRuntimeMessage threw:", err);
+      resolve({ ok: false, error: err.message });
+    }
+  });
+}
+
+function scrapeGoogleJobsPage() {
+  const role =
+    document.querySelector("h1")?.innerText?.trim() ||
+    document.querySelector('meta[property="og:title"]')?.content?.trim() ||
+    "";
+  const main =
+    document.querySelector("main") ||
+    document.querySelector('[role="main"]') ||
+    document.querySelector("article") ||
+    document.body;
+  const pageText = main?.innerText?.trim() || "";
+
+  let location = "";
+  const remoteLocationMatch = pageText.match(
+    /Remote location:\s*(.+?)(?:\n|$)/i,
+  );
+  if (remoteLocationMatch) location = remoteLocationMatch[1].trim();
+
+  if (!location) {
+    const locationMatch = pageText.match(
+      /(?:Job locations?|Locations?|Location):\s*(.+?)(?:\n|$)/i,
+    );
+    if (locationMatch) location = locationMatch[1].trim();
+  }
+
+  if (!location) {
+    const bodyLocationMatch = pageText.match(
+      /\b(Australia|Austria|Belgium|Canada|China|Denmark|France|Germany|Hong Kong|India|Ireland|Italy|Japan|Netherlands|Singapore|South Korea|Spain|Sweden|Taiwan|United Kingdom|United States)\b/i,
+    );
+    if (bodyLocationMatch) location = bodyLocationMatch[1];
+  }
+
+  const normalizedLocation = location.toLowerCase();
+  const region = normalizedLocation.includes("taiwan")
+    ? "TW"
+    : normalizedLocation.includes("united states") ||
+        /\b(us|usa)\b/i.test(location)
+      ? "US"
+      : "EU";
+
+  const isRemote =
+    /remote/i.test(pageText) && !/not remote/i.test(pageText);
+
+  return {
+    link: window.location.href.split("?")[0].replace(/\/+$/, ""),
+    region,
+    visa: region === "TW" ? "Need verification" : "Need sponsorship",
+    source: "Google Careers",
+    status: "Wishlist",
+    role,
+    company: "Google",
+    rawSalary: "",
+    location,
+    jdText: pageText,
+    workMode: isRemote ? "Remote" : "Onsite",
+  };
+}
+
+function scrapeCurrentPage() {
+  if (
+    window.location.hostname === "www.google.com" &&
+    window.location.pathname.includes("/about/careers/applications/jobs/results/")
+  ) {
+    return scrapeGoogleJobsPage();
+  }
+  return scrape104Page();
+}
+
 function scrape104Page() {
   const role = document.querySelector("h1")?.innerText?.trim() || "";
   const company =
@@ -92,10 +191,10 @@ function injectButton(labelText, isSaved) {
 }
 
 async function syncWithSheet() {
-  scrapedCache = scrape104Page();
+  scrapedCache = scrapeCurrentPage();
   if (!scrapedCache.role) return null;
 
-  const res = await chrome.runtime.sendMessage({
+  const res = await sendRuntimeMessage({
     type: "LOOKUP_JOB",
     url: scrapedCache.link,
     company: scrapedCache.company,
@@ -108,6 +207,8 @@ async function syncWithSheet() {
       `✓ ${res.record.tier || "Saved"} (${res.record.totalScore || "-"}分)`,
       true,
     );
+  } else if (res?.ok) {
+    currentRecord = null;
   }
   return res;
 }
@@ -141,6 +242,10 @@ async function openDrawer() {
   const lookupRes = await syncWithSheet();
   renderDrawerForm(drawer);
 
+  if (lookupRes?.ok && !lookupRes.found) {
+    drawer.querySelector("#jts-ai-btn")?.click();
+  }
+
   if (lookupRes && !lookupRes.ok) {
     const msgEl = drawer.querySelector("#jts-msg");
     if (msgEl) {
@@ -155,7 +260,7 @@ function renderDrawerForm(drawer) {
   const data = currentRecord || {
     ...scrapedCache,
     comp: scrapedCache.rawSalary,
-    workMode: "Onsite",
+    workMode: scrapedCache.workMode || "Onsite",
     techStack: "",
     mustHaveMatch: "",
     niceToHaveMatch: "",
@@ -174,7 +279,7 @@ function renderDrawerForm(drawer) {
     currentRecord &&
     scrapedCache.rawSalary &&
     currentRecord.comp !== scrapedCache.rawSalary
-      ? `<div style="color:#b45309;font-size:11px;margin-top:2px;">104 頁面顯示: ${scrapedCache.rawSalary}</div>`
+      ? `<div style="color:#b45309;font-size:11px;margin-top:2px;">${scrapedCache.source} 頁面顯示: ${scrapedCache.rawSalary}</div>`
       : "";
 
   drawer.innerHTML = `
@@ -272,7 +377,7 @@ function renderDrawerForm(drawer) {
     msgEl.textContent = "";
 
     try {
-      const res = await chrome.runtime.sendMessage({
+      const res = await sendRuntimeMessage({
         type: "SCORE_JD",
         scraped: scrapedCache,
       });
@@ -301,7 +406,7 @@ function renderDrawerForm(drawer) {
     } catch (err) {
       msgEl.style.color = "#dc2626";
       msgEl.textContent = err.message.includes("context invalidated")
-        ? "擴充功能已更新，請先按 F5 重新整理此 104 網頁！"
+        ? "擴充功能已更新，請先按 F5 重新整理此職缺頁面！"
         : "錯誤: " + err.message;
     } finally {
       btn.disabled = false;
@@ -320,9 +425,9 @@ function renderDrawerForm(drawer) {
       const record = {
         rowIndex: currentRecord?.rowIndex || null,
         status: drawer.querySelector("#jts-status").value,
-        region: currentRecord?.region || "TW",
-        visa: currentRecord?.visa || "Local (TW)",
-        source: currentRecord?.source || "104",
+        region: currentRecord?.region || scrapedCache.region || "TW",
+        visa: currentRecord?.visa || scrapedCache.visa || "Local (TW)",
+        source: currentRecord?.source || scrapedCache.source || "104",
         link: scrapedCache.link,
         company: drawer.querySelector("#jts-company").value,
         role: drawer.querySelector("#jts-role").value,
@@ -344,7 +449,7 @@ function renderDrawerForm(drawer) {
         lastSynced: new Date().toLocaleString("zh-TW", { hour12: false }),
       };
 
-      const res = await chrome.runtime.sendMessage({
+      const res = await sendRuntimeMessage({
         type: "SAVE_JOB",
         record,
       });
@@ -365,7 +470,7 @@ function renderDrawerForm(drawer) {
     } catch (err) {
       msgEl.style.color = "#dc2626";
       msgEl.textContent = err.message.includes("context invalidated")
-        ? "擴充功能已更新，請先按 F5 重新整理此 104 網頁！"
+        ? "擴充功能已更新，請先按 F5 重新整理此職缺頁面！"
         : "錯誤: " + err.message;
     } finally {
       btn.disabled = false;
@@ -374,7 +479,7 @@ function renderDrawerForm(drawer) {
   };
 }
 
-// Wait until 104 Vue SPA renders <h1>, then inject button & run initial lookup
+// Wait until the job-site SPA renders <h1>, then inject button & run initial lookup
 let lastUrl = location.href;
 setInterval(async () => {
   if (location.href !== lastUrl) {
@@ -390,7 +495,7 @@ setInterval(async () => {
     h1.innerText.trim() &&
     !document.getElementById("jts-trigger-btn")
   ) {
-    scrapedCache = scrape104Page();
+    scrapedCache = scrapeCurrentPage();
     injectButton("+ Score & Save", false);
     await syncWithSheet();
   }

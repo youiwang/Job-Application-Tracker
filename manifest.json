@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "104 & Job Tracker Sync",
+  "name": "104 & Google Careers Job Tracker Sync",
   "version": "1.1.0",
   "permissions": ["storage", "activeTab"],
   "host_permissions": [
     "https://*.104.com.tw/*",
+    "https://www.google.com/*",
     "https://script.google.com/*",
     "https://script.googleusercontent.com/*",
     "https://generativelanguage.googleapis.com/*"
@@ -18,7 +19,11 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.104.com.tw/job/*", "https://104.com.tw/job/*"],
+      "matches": [
+        "https://www.104.com.tw/job/*",
+        "https://104.com.tw/job/*",
+        "https://www.google.com/about/careers/applications/jobs/results/*"
+      ],
       "js": ["content.js"],
       "run_at": "document_idle"
     }
