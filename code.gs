@@ -203,3 +203,28 @@ function setupSkillGapSchema() {
     gapSheet.getRange(2, 4, keywords.length, 1).setDataValidation(rule);
   }
 }
+
+function updateScoringFormulas() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_NAME);
+
+  const tierFormulas = [];
+  const scoreFormulas = [];
+
+  for (let i = 4; i <= 102; i++) {
+    // Column B: 加權總分 (滿分 32)
+    scoreFormulas.push([
+      `=IF(COUNTA(P${i}:S${i})<4, "", P${i}*2 + Q${i}*2 + R${i} + S${i} + N(T${i}))`,
+    ]);
+
+    // Column A: Tier (含 Hard Veto 與 Cap)
+    // 若想把海外未確認簽證也鎖定在 Tier B，可在第二層 OR 加入 I${i}="Need verification"
+    tierFormulas.push([
+      `=IF(B${i}="", "", IF(OR(P${i}<=1, Q${i}<=1, B${i}<16), "Tier C", IF(OR(P${i}=2, Q${i}=2), "Tier B", IF(B${i}>=27, "Tier S", IF(B${i}>=22, "Tier A", "Tier B")))))`,
+    ]);
+  }
+
+  sheet.getRange("B4:B102").setFormulas(scoreFormulas);
+  sheet.getRange("A4:A102").setFormulas(tierFormulas);
+  SpreadsheetApp.flush();
+}

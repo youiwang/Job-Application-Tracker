@@ -34,9 +34,93 @@ function sendRuntimeMessage(message) {
     } catch (err) {
       clearTimeout(timeoutId);
       console.error("[JTS] sendRuntimeMessage threw:", err);
+      if (err.message.includes("Extension context invalidated")) {
+        alert("擴充功能已更新，請重新整理 (F5) 此頁面以繼續使用。");
+      }
       resolve({ ok: false, error: err.message });
     }
   });
+}
+
+function extractJsonFromText(rawText) {
+  const trimmed = (rawText || "").trim();
+  if (!trimmed) {
+    throw new Error("請先貼上 ChatGPT 或 Gemini 的回覆內容");
+  }
+
+  // Prefer the last ```json ... ``` block (matches our "analysis first, JSON at the end" prompt)
+  const fencedMatches = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+  let candidate =
+    fencedMatches.length > 0
+      ? fencedMatches[fencedMatches.length - 1][1].trim()
+      : trimmed;
+
+  // Fallback: slice from the first '{' to the last '}'
+  if (!candidate.startsWith("{")) {
+    const start = candidate.indexOf("{");
+    const end = candidate.lastIndexOf("}");
+    if (start !== -1 && end !== -1 && end > start) {
+      candidate = candidate.slice(start, end + 1);
+    }
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch (err) {
+    throw new Error("JSON 格式解析失敗：" + err.message);
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("解析結果必須是 JSON 物件 ({ ... })");
+  }
+  return parsed;
+}
+
+function applyScoredToForm(drawer, s) {
+  if (!currentRecord && s.comp) {
+    drawer.querySelector("#jts-comp").value = s.comp;
+  }
+  if (["Onsite", "Hybrid", "Remote"].includes(s.workMode)) {
+    drawer.querySelector("#jts-mode").value = s.workMode;
+  }
+  if (s.techStack !== undefined) {
+    drawer.querySelector("#jts-tech").value = s.techStack || "";
+  }
+  if (s.mustHaveMatch !== undefined) {
+    drawer.querySelector("#jts-mustHaveMatch").value = s.mustHaveMatch || "";
+  }
+  if (s.niceToHaveMatch !== undefined) {
+    drawer.querySelector("#jts-niceToHaveMatch").value =
+      s.niceToHaveMatch || "";
+  }
+  if (s.redFlags !== undefined) {
+    drawer.querySelector("#jts-redFlags").value = s.redFlags || "";
+  }
+  if (s.cvAction !== undefined) {
+    drawer.querySelector("#jts-cvAction").value = s.cvAction || "";
+  }
+  if (s.scoreComp !== undefined) {
+    drawer.querySelector("#jts-s1").value = Number(s.scoreComp);
+  }
+  if (s.scoreTech !== undefined) {
+    drawer.querySelector("#jts-s2").value = Number(s.scoreTech);
+  }
+  if (s.scoreLoc !== undefined) {
+    drawer.querySelector("#jts-s3").value = Number(s.scoreLoc);
+  }
+  if (s.scoreCult !== undefined) {
+    drawer.querySelector("#jts-s4").value = Number(s.scoreCult);
+  }
+  if (s.qolMod !== undefined) {
+    drawer.querySelector("#jts-qol").value = Number(s.qolMod);
+  }
+  if (s.notes !== undefined) {
+    drawer.querySelector("#jts-notes").value = s.notes || "";
+  }
+  if (s.jdSummary !== undefined) {
+    drawer.querySelector("#jts-jd").value = s.jdSummary || "";
+  }
 }
 
 function scrapeGoogleJobsPage() {
@@ -79,8 +163,7 @@ function scrapeGoogleJobsPage() {
       ? "US"
       : "EU";
 
-  const isRemote =
-    /remote/i.test(pageText) && !/not remote/i.test(pageText);
+  const isRemote = /remote/i.test(pageText) && !/not remote/i.test(pageText);
 
   return {
     link: window.location.href.split("?")[0].replace(/\/+$/, ""),
@@ -100,7 +183,9 @@ function scrapeGoogleJobsPage() {
 function scrapeCurrentPage() {
   if (
     window.location.hostname === "www.google.com" &&
-    window.location.pathname.includes("/about/careers/applications/jobs/results/")
+    window.location.pathname.includes(
+      "/about/careers/applications/jobs/results/",
+    )
   ) {
     return scrapeGoogleJobsPage();
   }
@@ -249,10 +334,6 @@ async function openDrawer() {
   const lookupRes = await syncWithSheet();
   renderDrawerForm(drawer);
 
-  if (lookupRes?.ok && !lookupRes.found) {
-    drawer.querySelector("#jts-ai-btn")?.click();
-  }
-
   if (lookupRes && !lookupRes.ok) {
     const msgEl = drawer.querySelector("#jts-msg");
     if (msgEl) {
@@ -296,8 +377,22 @@ function renderDrawerForm(drawer) {
     </div>
     ${data.lastSynced ? `<div style="font-size:11px;color:#64748b;margin-bottom:12px;text-align:right;">最後同步: ${data.lastSynced}</div>` : ""}
 
-    <button id="jts-ai-btn" style="width:100%;padding:8px;margin-bottom:12px;background:#7c3aed;color:#fff;border:none;border-radius:6px;font-weight:600;cursor:pointer;">
-      ✨ 用 Gemini 自動分析 JD 並預填分數
+    <details id="jts-manual-box" style="margin-bottom:8px;border:1px solid #1E3A8A;border-radius:6px;background:#f8fafc;overflow:hidden;">
+      <summary style="cursor:pointer;padding:9px 12px;background:#1E3A8A;color:#fff;font-weight:600;font-size:13px;list-style:none;display:flex;justify-content:space-between;align-items:center;">
+        <span>🤖 深度分析 (點擊即複製 Prompt)</span>
+        <span style="font-size:11px;opacity:0.85;">▼</span>
+      </summary>
+      <div style="padding:10px;">
+        <textarea id="jts-manual-json" rows="4" placeholder="貼上 ChatGPT / Gemini Web 的整段回覆或 JSON 區塊..." style="width:100%;padding:6px;box-sizing:border-box;font-family:monospace;font-size:11px;border:1px solid #cbd5e1;border-radius:4px;"></textarea>
+        <button id="jts-apply-json-btn" style="width:100%;padding:7px;margin-top:6px;background:#0f172a;color:#fff;border:none;border-radius:5px;font-weight:600;font-size:12px;cursor:pointer;">
+          ⚡ 解析並填入表單
+        </button>
+        <div id="jts-manual-msg" style="margin-top:6px;font-size:11px;color:#059669;"></div>
+      </div>
+    </details>
+
+    <button id="jts-ai-btn" style="width:100%;padding:7px;margin-bottom:12px;background:#f5f3ff;color:#6d28d9;border:1px solid #ddd6fe;border-radius:6px;font-weight:600;font-size:12px;cursor:pointer;">
+      ✨ 改用 Gemini API 快速自動分析
     </button>
 
     <label>目前狀態</label>
@@ -389,35 +484,75 @@ function renderDrawerForm(drawer) {
         scraped: scrapedCache,
       });
       if (res?.ok) {
-        const s = res.scored;
-        if (!currentRecord) drawer.querySelector("#jts-comp").value = s.comp;
-        drawer.querySelector("#jts-mode").value = s.workMode;
-        drawer.querySelector("#jts-tech").value = s.techStack;
-        drawer.querySelector("#jts-mustHaveMatch").value =
-          s.mustHaveMatch || "";
-        drawer.querySelector("#jts-niceToHaveMatch").value =
-          s.niceToHaveMatch || "";
-        drawer.querySelector("#jts-redFlags").value = s.redFlags || "";
-        drawer.querySelector("#jts-cvAction").value = s.cvAction || "";
-        drawer.querySelector("#jts-s1").value = s.scoreComp;
-        drawer.querySelector("#jts-s2").value = s.scoreTech;
-        drawer.querySelector("#jts-s3").value = s.scoreLoc;
-        drawer.querySelector("#jts-s4").value = s.scoreCult;
-        drawer.querySelector("#jts-qol").value = s.qolMod;
-        drawer.querySelector("#jts-notes").value = s.notes;
-        drawer.querySelector("#jts-jd").value = s.jdSummary;
+        applyScoredToForm(drawer, res.scored);
       } else {
         msgEl.style.color = "#dc2626";
         msgEl.textContent = "AI 分析失敗: " + (res?.error || "未收到回應");
+        drawer.querySelector("#jts-manual-box").open = true;
       }
     } catch (err) {
       msgEl.style.color = "#dc2626";
       msgEl.textContent = err.message.includes("context invalidated")
         ? "擴充功能已更新，請先按 F5 重新整理此職缺頁面！"
         : "錯誤: " + err.message;
+      drawer.querySelector("#jts-manual-box").open = true;
     } finally {
       btn.disabled = false;
       btn.textContent = "✨ 用 Gemini 自動分析 JD 並預填分數";
+    }
+  };
+
+  const copyManualPrompt = async (summaryEl) => {
+    const manualMsg = drawer.querySelector("#jts-manual-msg");
+    manualMsg.textContent = "";
+    const originalHtml = summaryEl.innerHTML;
+    const originalBg = summaryEl.style.background;
+
+    try {
+      const res = await sendRuntimeMessage({
+        type: "BUILD_PROMPT",
+        scraped: scrapedCache,
+      });
+      if (!res?.ok || !res.prompt) {
+        throw new Error(res?.error || "無法產生 Prompt");
+      }
+      await navigator.clipboard.writeText(res.prompt);
+      
+      summaryEl.style.background = "#059669";
+      summaryEl.innerHTML = `<span>✅ 已複製 Prompt！貼上回覆後點解析</span><span style="font-size:11px;opacity:0.85;">▼</span>`;
+      
+      manualMsg.style.color = "#059669";
+      manualMsg.textContent =
+        "已複製到剪貼簿，可直接貼到 ChatGPT 或 Gemini Web。";
+      setTimeout(() => {
+        summaryEl.style.background = originalBg;
+        summaryEl.innerHTML = originalHtml;
+      }, 1500);
+    } catch (err) {
+      manualMsg.style.color = "#dc2626";
+      manualMsg.textContent = "複製失敗: " + err.message;
+    }
+  };
+
+  const manualBox = drawer.querySelector("#jts-manual-box");
+  manualBox.querySelector("summary").onclick = (e) => {
+    if (!manualBox.open) {
+      copyManualPrompt(e.currentTarget);
+    }
+  };
+
+  drawer.querySelector("#jts-apply-json-btn").onclick = () => {
+    const raw = drawer.querySelector("#jts-manual-json").value;
+    const manualMsg = drawer.querySelector("#jts-manual-msg");
+    try {
+      const parsed = extractJsonFromText(raw);
+      applyScoredToForm(drawer, parsed);
+      manualMsg.style.color = "#059669";
+      manualMsg.textContent =
+        "✅ 已解析並預填表單，確認無誤後按下方儲存至 Google Sheet。";
+    } catch (err) {
+      manualMsg.style.color = "#dc2626";
+      manualMsg.textContent = err.message;
     }
   };
 
@@ -469,7 +604,7 @@ function renderDrawerForm(drawer) {
         };
         injectButton(`✓ ${res.tier} (${res.totalScore}分)`, true);
         msgEl.style.color = "#059669";
-        msgEl.textContent = `已同步至第 ${res.rowIndex} 列 (${res.tier} / ${res.totalScore}分)`;
+        msgEl.textContent = `已同步至第 ${res.rowIndex} 列 (${res.tier} /${res.totalScore}分)`;
       } else {
         msgEl.style.color = "#dc2626";
         msgEl.textContent = "儲存失敗: " + (res?.error || "未收到回應");

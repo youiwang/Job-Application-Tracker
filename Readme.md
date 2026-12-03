@@ -1,175 +1,241 @@
-# 104 & Multi-Region Job Application Tracker (2026–2027)
+# 104 & Google Careers Job Tracker
 
-A unified job application funnel and bidirectional Chrome Extension (Manifest V3) designed for tracking and scoring roles across **Taiwan (104)**, **the US**, and **Europe**, backed by **Google Sheets**, **Google Apps Script**, and **Gemini AI**.
+A Manifest V3 Chrome extension for tracking job applications in Google Sheets. It adds a side-drawer workflow to 104 and Google Careers job pages, supports Gemini or pasted AI analysis, and reads/writes records through a Google Apps Script web app.
 
----
+## Features
 
-## 1. System Architecture
+- Tracks 104 and Google Careers listings in one Google Sheet.
+- Looks up an existing application by normalized job URL or company plus role.
+- Reopens saved Sheet values before editing, including compensation, status, work mode, scores, and notes.
+- Analyzes a JD with Gemini structured JSON or a copied prompt for ChatGPT/Gemini Web.
+- Saves results through `doPost` while preserving the formula columns in the Sheet.
+- Supports a 400-pixel side drawer plus manual JSON parsing.
+- Includes a `Skill Gap 統計` setup helper for common technology keywords.
 
-```text
-┌───────────────────────────┐      chrome.runtime       ┌──────────────────────────┐
-│  Job Page (104/Google)    │ ────────────────────────▶ │  Extension Service Worker│
-│  content.js + Side Drawer │ ◀──────────────────────── │  background.js           │
-└───────────────────────────┘                           └───────┬──────────┬───────┘
-                                                                │          │
-                                  Gemini API (JSON Schema)      │          │ HTTPS GET / POST
-                              Auto-scores JD, extracts      ▼          ▼
-                              tech stack & Gap Analysis ┌──────────┐  ┌────────────────────┐
-                                                        │  Gemini  │  │ Google Apps Script │
-                                                        │ 3.5 Flash│  │ Code.gs (Web App)  │
-                                                        └──────────┘  └─────────┬──────────┘
-                                                                                │
-                                                                                ▼
-                                                                      ┌────────────────────┐
-                                                                      │   Google Sheets    │
-                                                                      │ (Single Source of  │
-                                                                      │       Truth)       │
-                                                                      └────────────────────┘
-```
-
-### Core Design Principles
-
-1. **Single Master Funnel (`Applications` Tab):** All statuses (`Wishlist`, `Applied`, `OA/Take-home`, `1st Round`–`Final Round`, `Offer`, `Rejected`, `Ghosted`) and all regions (`TW`, `US`, `EU`, `Remote-Global`) live in one table—no copying rows between "Pending" and "Applied" tabs.
-2. **Bidirectional Read/Write Sync:** On page load, `content.js` queries your Google Sheet by normalized URL (`doGet`). If a row already exists, your **manual Sheet edits take priority** (e.g., recruiter-confirmed salary overrides raw 104 salary listings, while showing a subtle diff note).
-3. **Formula-Safe Upserts:** `Code.gs` only writes to data columns, preserving auto-calculating formulas in `Tier` (`A`) and `總分` (`B`).
-4. **Automated Gap Analysis:** Gemini evaluates the JD against your profile to generate Must-Have (🟢/🟡), Nice-to-Have, and Red Flag (🔴) matches. `Code.gs` automatically aggregates these into a dedicated **"Skill Gap 統計"** sheet to identify high-frequency missing skills.
-
----
-
-## 2. Unified Scoring Rubric & Tier Thresholds
-
-Every job is evaluated on **four region-agnostic dimensions (`1–5` points each)** plus a **Quality-of-Life Modifier (`-2` to `+2`)**, yielding a maximum of **22 points**.
-
-### Four Scoring Dimensions (`1–5` Scale)
-
-| Dimension                                  | Column | 5 Points (Top Tier)                                                                                                      | 3 Points (Solid / Baseline)                                                                        | 1 Point (Friction / Red Flag)                                                     |
-| :----------------------------------------- | :----- | :----------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------- |
-| **1. Purchasing Power (`購買力`)**         | `L`    | **TW:** NT$1.8M–2.5M+<br>**US:** $220K–$350K+ TC<br>**EU:** €105K–€130K+                                                 | **TW:** NT$1.2M–1.45M (Personal floor / 104 P75+)<br>**US:** $155K–$200K TC<br>**EU:** €75K–€95K   | **TW:** < NT$950K<br>**US/EU:** Below market for COL                              |
-| **2. Tech & Scope (`技術與發展`)**         | `M`    | Modern cloud/data/AI stack, architecture ownership                                                                       | Production pipelines/analytics (~70% match)                                                        | Legacy maintenance, pure reporting, heavy tech debt                               |
-| **3. Logistics & Friction (`通勤與簽證`)** | `N`    | **TW:** ≤ 20 min scooter ride (from Songshan, Taipei) or Hybrid/Remote<br>**US/EU:** Confirmed visa sponsor + relocation | **TW:** 20–35 min scooter ride or easy MRT<br>**US/EU:** Willing to sponsor, lottery/timeline risk | **TW:** > 35 min onsite ride<br>**US/EU:** No sponsorship / unclear authorization |
-| **4. Culture & Benefits (`文化與福利`)**   | `O`    | **TW:** 優於勞基法 (14+ days Day-1 PTO) + modern office<br>**US/EU:** 25+ PTO + strong eng culture                       | **TW:** Standard 勞基法 (3d @ 6m, 7d @ 1y), average office<br>**US/EU:** Standard WLB & benefits   | Strict clock-in (`打卡`), old facilities, bad hardware, or burnout culture        |
-
-### Taiwan Compensation Calibration (104 Survey Baseline)
-
-- **5 pts:** `NT$1.8M – 2.5M+` (Top foreign tech in Taipei, IC design, or US/EU remote)
-- **4 pts:** `NT$1.45M – 1.8M` (Tier-1 local tech, fintech, strong foreign mid/senior)
-- **3 pts:** `NT$1.2M – 1.45M` (Personal floor & top quartile P75+ on 104)
-- **2 pts:** `NT$950K – 1.2M` (General Taiwanese software median)
-- **1 pt:** `< NT$950K` (Below target)
-
-### Quality-of-Life Modifier (`QoL加減分`, Column `P`, `-2` to `+2`)
-
-- **`+1` Leave Bonus:** Better than statutory 勞基法 (`優於勞基法`, ≥ 12–15 days Day-1 annual leave or paid sick leave).
-- **`+1` WFH / Hardware Bonus:** Flexible hybrid policy or modern office + top-tier dev machine.
-- **`-1` Commute Penalty:** > 20-minute scooter commute without WFH flexibility.
-- **`-1` Facility / Rigidity Penalty:** Run-down office facilities, cramped workspace, or strict punch-in rules.
-
-### Tier Thresholds & Action Rules
-
-- **Tier S (`18–22 pts`):** Drop everything, find a referral, and tailor resume bullets deeply.
-- **Tier A (`14–17 pts`):** Strong target; apply with tailored variant and follow up in 7 days.
-- **Tier B (`10–13 pts`):** Opportunistic / warm-up; cap prep time at 15 minutes. _(Hard veto: cap any overseas role at Tier B until visa sponsorship is confirmed in writing.)_
-- **Tier C (`< 10 pts`):** Skip or 1-click apply only for practice.
-
----
-
-## 3. Project Structure
+## Repository Layout
 
 ```text
-job-tracker-sync/                  # Load this folder into chrome://extensions
-├── manifest.json                  # Manifest V3 config & host permissions
-├── background.js                  # Service worker: Apps Script fetch + Gemini API
-├── content.js                     # Scrapes 104 DOM, injects button & side drawer
-├── popup.html                     # Toolbar popup with direct link to Google Sheet
-├── config.js                      # (Create from config.example.js) API keys & URLs
-└── profile.js                     # (Create from profile.example.js) Candidate profile for Gemini
-
-apps-script/                       # Paste into Google Sheet -> Extensions -> Apps Script
-└── Code.gs                        # Web App (doGet lookup + doPost row upsert)
+.
+├── manifest.json         # Chrome Manifest V3 configuration and host permissions
+├── background.js         # Sheet requests, Gemini API calls, and prompt generation
+├── content.js            # 104/Google Careers scraping, drawer UI, and sync logic
+├── popup.html            # Extension popup with a link to the configured Google Sheet
+├── config.example.js     # Template for the Apps Script URL and API secret
+├── config.js             # Local configuration (ignored by Git)
+├── profile.example.js    # Template for the candidate profile sent to Gemini
+├── profile.js            # Local candidate profile (ignored by Git)
+├── code.gs               # Google Apps Script Sheet API and formula setup helpers
+└── .gitignore            # Excludes local secrets and OS files
 ```
 
----
+## Supported Job Pages
 
-## 4. Setup Instructions
+- `https://www.104.com.tw/job/*`
+- `https://104.com.tw/job/*`
+- `https://www.google.com/about/careers/applications/jobs/results/*`
 
-### Step 1: Google Apps Script Backend (`Code.gs`)
+The content script waits for a page heading, injects `+ Score & Save`, and replaces it with a saved-score badge after a successful lookup.
 
-1. Open your Google Sheet (**Job Application Tracker (2026–2027)**).
-2. Navigate to **Extensions → Apps Script** and name the project `Job Tracker Sync API`.
-3. Paste `Code.gs` and generate a random 24–32 character `SECRET_TOKEN` (e.g., `openssl rand -hex 24`).
-4. Click **Deploy → New deployment**:
-   - **Type:** Web app
-   - **Description:** `v1.0 - Bidirectional read/write webhook for Chrome extension`
-   - **Execute as:** `Me`
-   - **Who has access:** `Anyone`
-5. Authorize the script when prompted (click **Advanced → Go to ... (unsafe) → Allow**) and copy the generated **`/exec` Web App URL**.
+## Google Sheet Requirements
 
-### Step 2: Gemini API Key
+Create a sheet named `Applications`. Starting at row 4, use these columns:
 
-1. Go to [Google AI Studio](https://aistudio.google.com/) and create an API key under **Default Gemini Project** (Free Tier ready out of the box).
-2. Put the key in `config.js` as `GEMINI_API_KEY`.
-3. `background.js` uses `gemini-3.5-flash` with `responseSchema` structured JSON output so JD scoring uses minimal tokens (~1,500–2,500 input tokens per click).
-4. Keep `config.js` and `profile.js` local; they are excluded by `.gitignore` and must not be committed.
+| Column | Field | Notes |
+|---:|---|---|
+| A | Tier | Formula; never written by the extension |
+| B | Total score | Formula; never written by the extension |
+| C | Status | `Wishlist`, `Applied`, `OA/Take-home`, `1st Round`, `2nd Round`, `Final Round`, `Offer`, `Rejected`, or `Ghosted` |
+| D | Region | `TW`, `US`, or `EU` |
+| E | Company | |
+| F | Role | |
+| G | Location | |
+| H | Work mode | `Onsite`, `Hybrid`, or `Remote` |
+| I | Visa / relocation | |
+| J | Compensation / total package | |
+| K | Tech stack | |
+| L | Must-have match | |
+| M | Nice-to-have match | |
+| N | Core gaps / red flags | |
+| O | CV action | |
+| P | Purchasing power | Integer, 1–5 |
+| Q | Tech and scope | Integer, 1–5 |
+| R | Commute and visa feasibility | Integer, 1–5 |
+| S | Engineering culture | Integer, 1–5 |
+| T | QoL modifier | Integer, -2–2 |
+| U | JD summary | |
+| V | Notes | |
+| W | Link | Canonical job URL |
+| X | Source | 104 or Google Careers |
+| Y | CV version | |
+| Z | Applied date | |
+| AA | OA / test date | |
+| AB | First-round date | |
+| AC | Second-round date | |
+| AD | Later-round date | |
+| AE | Next follow-up date | |
+| AF | Outcome reason | |
+| AG | Last synced | |
 
-#### Available Gemini Models
+The backend starts inserting/updating from row 4 and searches for the first empty company cell in `E4:E102`.
 
-The available model list is returned by the Gemini API for the configured project and can change without notice. Confirm whether a model actually accepts `generateContent` requests before changing `background.js`.
+## Scoring Model
 
-**Primary model**
+Gemini scores four dimensions from 1–5, with a QoL modifier from -2 to +2.
 
-- `gemini-3.5-flash` — used by this project; fast and suitable for structured JD analysis, but may return transient `503` high-demand responses.
+### Weighted sheet formula
 
-**Other models available to the current key**
+The formula installed by `updateScoringFormulas()` is:
 
-- `gemini-2.5-flash`
-- `gemini-2.5-pro`
-- `gemini-2.5-flash-lite`
-- `gemini-3.1-flash-lite`
-- `gemini-3.1-flash-lite-preview`
-- `gemini-3.1-pro-preview`
-- `gemini-3.5-flash-lite`
-- `gemini-3.6-flash`
-- `gemini-3.7-flash`
-- `gemini-3.8-flash`
-- `gemini-flash-latest`
-- `gemini-flash-lite-latest`
-- `gemini-pro-latest`
+```text
+total = (comp x 2) + (tech x 2) + commute + culture + QoL
+maximum = 32
+```
 
-The model catalog may also include preview, TTS, image, robotics, and computer-use variants. Most of these are not suitable replacements for this text-only JSON scoring workflow.
+The same helper assigns tiers:
 
-### Step 3: Load the Chrome Extension
+- `Tier C` when compensation or tech is 1, or the weighted total is below 16.
+- `Tier B` when compensation or tech is 2.
+- `Tier S` when the weighted total is at least 27.
+- `Tier A` when the weighted total is at least 22.
+- Otherwise `Tier B`.
 
-1. Copy `config.example.js` to `config.js` and fill in your three constants:
-   - `APPS_SCRIPT_URL` (must end in `/exec`)
-   - `SECRET_TOKEN` (must match `Code.gs`)
-   - `GEMINI_API_KEY`
-2. Copy `profile.example.js` to `profile.js` and customize your `CANDIDATE_PROFILE` (experience, stack, target salary, commute preferences) so Gemini can accurately score JDs against your personal baseline.
-3. Open Chrome and go to `chrome://extensions`.
-4. Enable **Developer mode** (top right) and click **Load unpacked** (`載入未封裝項目`).
-5. Select your `job-tracker-sync/` folder.
+### Gemini rubric
 
----
+The Gemini prompt asks for these compensation calibration bands for a mid-to-senior Data/AI Engineer:
 
-## 5. Usage & Troubleshooting
+| Score | Compensation | Tech / scope | Commute / visa |
+|---:|---|---|---|
+| 5 | NT$1.6M+ or equivalent local/easy visa | Modern data/AI/RAG/cloud/Airflow/API ownership | Within 20-minute scooter ride or easy visa |
+| 4 | NT$1.35M–1.6M | Strong production data/AI scope | Moderate commute or manageable visa |
+| 3 | NT$1.1M–1.35M | Standard production ETL/BI | 20–35-minute commute or visa uncertainty |
+| 2 | NT$900K–1.1M or legacy/ops-heavy role | Narrow or specialized data scope | Poor logistics or material visa risk |
+| 1 | Below NT$900K or wrong/career-breaking role | Wrong track, pure maintenance, support, or disguised non-engineering work | Hard visa or over 35-minute commute |
 
-### Daily Workflow on 104
+Culture is scored separately on engineering quality and team health, while PTO, hybrid/remote flexibility, office hardware, and punch-in expectations are represented by the QoL modifier.
 
-1. Open any `104.com.tw/job/*` listing.
-2. The extension automatically checks your Google Sheet in the background:
-   - **New job:** Displays **`+ Score & Save`**. Click to open the side drawer, click **✨ 用 Gemini 自動分析 JD 並預填分數** (auto-fills scores, tech stack, and **Gap Analysis**), review/adjust, and click **💾 儲存至 Google Sheet**.
-   - **Existing job:** Displays **`✓ Tier A (16分)`** and loads your saved Sheet data so manual edits are preserved.
+## Setup
 
-### Common Troubleshooting
+### 1. Configure Google Apps Script
 
-- **`AI 分析失敗: This model is currently experiencing high demand` / HTTP `503`:** Google temporarily lacks model capacity. The extension retries HTTP `503` and `429` responses three times, then returns an error. Retry later if the problem persists.
+1. Open the target Google Sheet.
+2. Open **Extensions → Apps Script** and create a project.
+3. Paste the contents of `code.gs` into the editor.
+4. In **Project Settings → Script Properties**, add:
+
+   | Property | Value |
+   |---|---|
+   | `SECRET_TOKEN` | A long random secret |
+
+5. Deploy with **Deploy → New deployment**:
+   - Type: **Web app**
+   - Execute as: **Me**
+   - Who has access: **Anyone**
+6. Copy the `/exec` deployment URL.
+
+After deploying, run `updateScoringFormulas()` once from the Apps Script editor. Approve the requested Sheet permissions if prompted. Optionally run `setupSkillGapSchema()` once to create the `Skill Gap 統計` sheet and initialize common technology keywords.
+
+### 2. Create Local Configuration
+
+Copy the templates:
+
+```powershell
+Copy-Item config.example.js config.js
+Copy-Item profile.example.js profile.js
+```
+
+Update `config.js`:
+
+```javascript
+const CONFIG = {
+  APPS_SCRIPT_URL: "https://script.google.com/macros/s/YOUR_SCRIPT_ID/exec",
+  SECRET_TOKEN: "YOUR_SCRIPT_PROPERTY_SECRET",
+  GEMINI_API_KEY: "YOUR_GEMINI_API_KEY",
+};
+```
+
+`SECRET_TOKEN` must exactly match the Apps Script `SECRET_TOKEN` Script Property.
+
+Update `profile.js` with a real candidate profile. The profile is included in Gemini prompts and should describe experience, core technologies, target roles, salary floor, and commute or location preferences.
+
+Both `config.js` and `profile.js` are ignored by Git.
+
+### 3. Load the Extension
+
+1. Open `chrome://extensions`.
+2. Enable **Developer mode**.
+3. Choose **Load unpacked**.
+4. Select this repository folder.
+5. Reload open job tabs after reinstalling or reloading the extension.
+
+## Daily Use
+
+1. Open a supported 104 or Google Careers job page.
+2. Click `+ Score & Save`.
+3. Review or edit the drawer fields.
+4. Choose either:
+   - **Gemini API:** send the JD directly to Gemini and prefill the form.
+   - **Manual analysis:** open the deep-analysis panel, copy the prompt, paste the AI response, then parse it with **解析並填入表單**.
+5. Click **儲存至 Google Sheet**.
+
+Existing records show a green badge containing their tier and total score. Opening the drawer reloads the record so recent manual Sheet edits are reflected.
+
+The AI response can contain a final ` ```json` block or an object with these fields:
+
+- `comp`
+- `workMode`
+- `techStack`
+- `mustHaveMatch`
+- `niceToHaveMatch`
+- `redFlags`
+- `cvAction`
+- `scoreComp`
+- `scoreTech`
+- `scoreLoc`
+- `scoreCult`
+- `qolMod`
+- `jdSummary`
+- `notes`
+
+## Gemini
+
+The service worker calls:
+
+```text
+gemini-3.5-flash
+generateContent
+```
+
+It requests JSON structured output, trims JD text to 24,000 characters, uses a 60-second request timeout, and retries HTTP 429/503 responses up to three times.
+
+Model availability varies by account, API project, region, and API key. A model may appear in a catalog but not support `generateContent` for a given key. Verify model access before changing the model URL in `background.js`.
+
+## Troubleshooting
+
+### Invalid JSON / Apps Script response
+
+- Confirm the deployment uses **Anyone** access.
+- Confirm `SECRET_TOKEN` matches the Apps Script Script Property.
+- Redeploy as a **New version** after changing `code.gs`.
+- Open the `/exec` URL in a browser only for debugging; the extension sends authenticated GET/POST requests.
+- **`Apps Script returned non-JSON`:** Ensure your Apps Script deployment has **Who has access: Anyone** and that you selected **New version** when re-deploying after any edit to `Code.gs`.
+
+### Gemini key or model errors
+
 - **`AI 分析失敗: Gemini API key is invalid or expired`:** Create or re-enable a valid Gemini API key, update `GEMINI_API_KEY` in `config.js`, reload the extension, and refresh the job page. Revoke exposed keys and never commit or share them.
 - **`AI 分析失敗: Quota exceeded for metric` (Free Tier):** You've hit the Free Tier's 20 requests/day limit. Options:
   - **Wait**: Quota resets daily at UTC midnight.
   - **Upgrade**: Switch to a **paid billing plan** in [Google AI Studio](https://aistudio.google.com) → Settings → Billing, then continue using the same API key.
   - **New key**: Create a new Google Cloud project with Generative Language API enabled, then update `GEMINI_API_KEY` in `config.js` and reload the extension.
+- **`AI 分析失敗: This model is currently experiencing high demand` / HTTP `503`:** Google temporarily lacks model capacity. The extension retries HTTP `503` and `429` responses three times, then returns an error. Retry later if the problem persists.
 - **Model is listed but returns `404`:** Listing a model does not guarantee that this API project, region, or key can invoke it. Use `gemini-3.5-flash` unless the model access is verified with a direct `generateContent` test.
 - **`Gemini request timed out after 60 seconds`:** This is a per-attempt timeout in the background worker. The extension retries up to 3 times on timeout / transient failures, so one analysis can take up to ~3 minutes before failing.
 - **`AI 分析失敗: Extension response timed out (SCORE_JD)`:** The content-script wait window is 210 seconds. If this still appears, reload the extension in `chrome://extensions`, press `F5` on the job page, then retry.
+
+### Extension context invalidated
+
 - **Button stuck on `儲存中...` or `Extension context invalidated`:** Whenever you click Reload (`↻`) in `chrome://extensions`, you must press **`F5`** on any already-open 104 tabs before clicking buttons inside the drawer.
-- **`Apps Script returned non-JSON`:** Ensure your Apps Script deployment has **Who has access: Anyone** and that you selected **New version** when re-deploying after any edit to `Code.gs`.
 - **`Service Worker (無法使用)` in `chrome://extensions`:** Normal Manifest V3 idle state; it wakes up automatically whenever a 104 page loads or you click a drawer action.
+
+### Saved button but sheet not updating
+
+Confirm the Apps Script deployment URL ends in `/exec`, the secret matches, and `Applications` exists. The backend ignores formula columns A and B and only updates fields supplied by the request.
