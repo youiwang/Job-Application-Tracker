@@ -40,41 +40,41 @@ The content script waits for a page heading, injects `+ Score & Save`, and repla
 
 Create a sheet named `Applications`. Starting at row 4, use these columns:
 
-| Column | Field | Notes |
-|---:|---|---|
-| A | Tier | Formula; never written by the extension |
-| B | Total score | Formula; never written by the extension |
-| C | Status | `Wishlist`, `Applied`, `OA/Take-home`, `1st Round`, `2nd Round`, `Final Round`, `Offer`, `Rejected`, or `Ghosted` |
-| D | Region | `TW`, `US`, or `EU` |
-| E | Company | |
-| F | Role | |
-| G | Location | |
-| H | Work mode | `Onsite`, `Hybrid`, or `Remote` |
-| I | Visa / relocation | |
-| J | Compensation / total package | |
-| K | Tech stack | |
-| L | Must-have match | |
-| M | Nice-to-have match | |
-| N | Core gaps / red flags | |
-| O | CV action | |
-| P | Purchasing power | Integer, 1–5 |
-| Q | Tech and scope | Integer, 1–5 |
-| R | Commute and visa feasibility | Integer, 1–5 |
-| S | Engineering culture | Integer, 1–5 |
-| T | QoL modifier | Integer, -2–2 |
-| U | JD summary | |
-| V | Notes | |
-| W | Link | Canonical job URL |
-| X | Source | 104 or Google Careers |
-| Y | CV version | |
-| Z | Applied date | |
-| AA | OA / test date | |
-| AB | First-round date | |
-| AC | Second-round date | |
-| AD | Later-round date | |
-| AE | Next follow-up date | |
-| AF | Outcome reason | |
-| AG | Last synced | |
+| Column | Field                        | Notes                                                                                                             |
+| -----: | ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+|      A | Tier                         | Formula; never written by the extension                                                                           |
+|      B | Total score                  | Formula; never written by the extension                                                                           |
+|      C | Status                       | `Wishlist`, `Applied`, `OA/Take-home`, `1st Round`, `2nd Round`, `Final Round`, `Offer`, `Rejected`, or `Ghosted` |
+|      D | Region                       | `TW`, `US`, or `EU`                                                                                               |
+|      E | Company                      |                                                                                                                   |
+|      F | Role                         |                                                                                                                   |
+|      G | Location                     |                                                                                                                   |
+|      H | Work mode                    | `Onsite`, `Hybrid`, or `Remote`                                                                                   |
+|      I | Visa / relocation            |                                                                                                                   |
+|      J | Compensation / total package |                                                                                                                   |
+|      K | Tech stack                   |                                                                                                                   |
+|      L | Must-have match              |                                                                                                                   |
+|      M | Nice-to-have match           |                                                                                                                   |
+|      N | Core gaps / red flags        |                                                                                                                   |
+|      O | CV action                    |                                                                                                                   |
+|      P | Purchasing power             | Integer, 1–5                                                                                                      |
+|      Q | Tech and scope               | Integer, 1–5                                                                                                      |
+|      R | Commute and visa feasibility | Integer, 1–5                                                                                                      |
+|      S | Engineering culture          | Integer, 1–5                                                                                                      |
+|      T | QoL modifier                 | Integer, -2–2                                                                                                     |
+|      U | JD summary                   |                                                                                                                   |
+|      V | Notes                        |                                                                                                                   |
+|      W | Link                         | Canonical job URL                                                                                                 |
+|      X | Source                       | 104 or Google Careers                                                                                             |
+|      Y | CV version                   |                                                                                                                   |
+|      Z | Applied date                 |                                                                                                                   |
+|     AA | OA / test date               |                                                                                                                   |
+|     AB | First-round date             |                                                                                                                   |
+|     AC | Second-round date            |                                                                                                                   |
+|     AD | Later-round date             |                                                                                                                   |
+|     AE | Next follow-up date          |                                                                                                                   |
+|     AF | Outcome reason               |                                                                                                                   |
+|     AG | Last synced                  |                                                                                                                   |
 
 The backend starts inserting/updating from row 4 and searches for the first empty company cell in `E4:E102`.
 
@@ -103,13 +103,13 @@ The same helper assigns tiers:
 
 The Gemini prompt asks for these compensation calibration bands for a mid-to-senior Data/AI Engineer:
 
-| Score | Compensation | Tech / scope | Commute / visa |
-|---:|---|---|---|
-| 5 | NT$1.6M+ or equivalent local/easy visa | Modern data/AI/RAG/cloud/Airflow/API ownership | Within 20-minute scooter ride or easy visa |
-| 4 | NT$1.35M–1.6M | Strong production data/AI scope | Moderate commute or manageable visa |
-| 3 | NT$1.1M–1.35M | Standard production ETL/BI | 20–35-minute commute or visa uncertainty |
-| 2 | NT$900K–1.1M or legacy/ops-heavy role | Narrow or specialized data scope | Poor logistics or material visa risk |
-| 1 | Below NT$900K or wrong/career-breaking role | Wrong track, pure maintenance, support, or disguised non-engineering work | Hard visa or over 35-minute commute |
+| Score | Compensation                                | Tech / scope                                                              | Commute / visa                             |
+| ----: | ------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------ |
+|     5 | NT$1.6M+ or equivalent local/easy visa      | Modern data/AI/RAG/cloud/Airflow/API ownership                            | Within 20-minute scooter ride or easy visa |
+|     4 | NT$1.35M–1.6M                               | Strong production data/AI scope                                           | Moderate commute or manageable visa        |
+|     3 | NT$1.1M–1.35M                               | Standard production ETL/BI                                                | 20–35-minute commute or visa uncertainty   |
+|     2 | NT$900K–1.1M or legacy/ops-heavy role       | Narrow or specialized data scope                                          | Poor logistics or material visa risk       |
+|     1 | Below NT$900K or wrong/career-breaking role | Wrong track, pure maintenance, support, or disguised non-engineering work | Hard visa or over 35-minute commute        |
 
 Culture is scored separately on engineering quality and team health, while PTO, hybrid/remote flexibility, office hardware, and punch-in expectations are represented by the QoL modifier.
 
@@ -122,8 +122,8 @@ Culture is scored separately on engineering quality and team health, while PTO, 
 3. Paste the contents of `code.gs` into the editor.
 4. In **Project Settings → Script Properties**, add:
 
-   | Property | Value |
-   |---|---|
+   | Property       | Value                |
+   | -------------- | -------------------- |
    | `SECRET_TOKEN` | A long random secret |
 
 5. Deploy with **Deploy → New deployment**:
@@ -195,6 +195,16 @@ The AI response can contain a final ` ```json` block or an object with these fie
 - `qolMod`
 - `jdSummary`
 - `notes`
+
+## Batch Rescoring
+
+If you update your scoring rubric and want to recalculate scores for all previously saved jobs, you can use the built-in batch update feature in Google Sheets:
+
+1. Open your `Applications` Google Sheet.
+2. Click **Job Tracker → 📤 匯出批次重算 Prompt** from the custom menu.
+3. Copy the generated prompt and paste it into ChatGPT or Gemini Web.
+4. Copy the JSON array response from the AI.
+5. Click **Job Tracker → 📥 貼回批次重算 JSON** and paste the JSON to batch update the score columns (P–T) for all jobs.
 
 ## Gemini
 
