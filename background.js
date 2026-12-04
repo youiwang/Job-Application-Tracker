@@ -85,7 +85,284 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     return false;
   }
+
+  if (msg.type === "LIST_JOBS") {
+    const params = new URLSearchParams({
+      token: SECRET_TOKEN,
+      action: "list",
+    });
+    fetch(`${APPS_SCRIPT_URL}?${params.toString()}`, { credentials: "omit" })
+      .then(parseAppsScriptResponse)
+      .then((data) => sendResponse(data))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (msg.type === "BATCH_UPSERT_JOBS") {
+    fetch(APPS_SCRIPT_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        token: SECRET_TOKEN,
+        action: "batchUpsert",
+        records: msg.records || [],
+      }),
+      credentials: "omit",
+    })
+      .then(parseAppsScriptResponse)
+      .then((data) => sendResponse(data))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (msg.type === "BATCH_UPDATE_STATUS") {
+    fetch(APPS_SCRIPT_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        token: SECRET_TOKEN,
+        action: "batchStatus",
+        updates: msg.updates || [],
+      }),
+      credentials: "omit",
+    })
+      .then(parseAppsScriptResponse)
+      .then((data) => sendResponse(data))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (msg.type === "FETCH_104_JD") {
+    fetch104JobDetail(msg.jobId)
+      .then((detail) => sendResponse({ ok: true, detail }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (msg.type === "BUILD_BATCH_PROMPT") {
+    try {
+      const prompt = buildBatchPrompt(msg.jobs || []);
+      sendResponse({ ok: true, prompt });
+    } catch (err) {
+      sendResponse({ ok: false, error: err.message });
+    }
+    return false;
+  }
 });
+
+let nextDnrRuleId = 10000;
+
+function stripHtmlAndCompact(text) {
+  if (!text) return "";
+  return String(text)
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function detect104WorkMode(jobDetail, fullText) {
+  const remoteDesc =
+    jobDetail?.remoteWork?.description ||
+    jobDetail?.remoteWorkType ||
+    "";
+  const combined = `${remoteDesc} ${fullText || ""}`;
+  if (/部分遠端|混合辦公|混合工作|hybrid/i.test(combined)) return "Hybrid";
+  if (/完全遠端|全遠端|遠端工作|可遠端|居家辦公|100%\s*remote|\bremote\b/i.test(combined) && !/不可遠端|非遠端|not remote/i.test(combined)) {
+    return "Remote";
+  }
+  return "Onsite";
+}
+
+async function fetch104JobDetail(jobId) {
+  const cleanId = String(jobId || "").trim();
+  if (!cleanId) throw new Error("Missing 104 jobId");
+
+  const ruleId = nextDnrRuleId++;
+  if (nextDnrRuleId > 99000) nextDnrRuleId = 10000;
+
+  const ajaxUrl = `https://www.104.com.tw/job/ajax/content/${encodeURIComponent(cleanId)}`;
+  const refererUrl = `https://www.104.com.tw/job/${encodeURIComponent(cleanId)}`;
+
+  if (chrome.declarativeNetRequest?.updateSessionRules) {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      addRules: [
+        {
+          id: ruleId,
+          priority: 1,
+          action: {
+            type: "modifyHeaders",
+            requestHeaders: [
+              { header: "Referer", operation: "set", value: refererUrl },
+              { header: "Origin", operation: "set", value: "https://www.104.com.tw" },
+            ],
+          },
+          condition: {
+            urlFilter: `||www.104.com.tw/job/ajax/content/${cleanId}`,
+            resourceTypes: ["xmlhttprequest", "other"],
+          },
+        },
+      ],
+    });
+  }
+
+  try {
+    const res = await fetch(ajaxUrl, {
+      method: "GET",
+      credentials: "omit",
+      headers: { Accept: "application/json, text/plain, */*" },
+    });
+    if (!res.ok) {
+      throw new Error(`104 API HTTP ${res.status}`);
+    }
+    const json = await res.json();
+    const d = json?.data;
+    if (!d || (!d.header && !d.jobDetail)) {
+      throw new Error(json?.errorMsg || "104 職缺資料為空或已關閉");
+    }
+
+    const header = d.header || {};
+    const jobDetail = d.jobDetail || {};
+    const condition = d.condition || {};
+    const welfare = d.welfare || {};
+
+    const company = (header.custName || "").trim();
+    const role = (header.jobName || "").trim();
+    const rawSalary = (jobDetail.salary || "").trim();
+    const location = [jobDetail.addressRegion || "", jobDetail.addressDetail || ""]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+
+    const desc = stripHtmlAndCompact(jobDetail.jobDescription || "");
+    const otherReq = stripHtmlAndCompact(condition.other || "");
+    const skills = Array.isArray(condition.skill)
+      ? condition.skill.map((s) => s.description).filter(Boolean)
+      : [];
+    const specialties = Array.isArray(condition.specialty)
+      ? condition.specialty.map((s) => s.description).filter(Boolean)
+      : [];
+    const reqMeta = [
+      condition.workExp ? `經歷:${condition.workExp}` : "",
+      condition.edu ? `學歷:${condition.edu}` : "",
+      skills.length ? `技能:${skills.join(", ")}` : "",
+      specialties.length ? `工具:${specialties.join(", ")}` : "",
+      jobDetail.remoteWork?.description
+        ? `遠端:${jobDetail.remoteWork.description}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" | ");
+
+    const welfareTags = Array.isArray(welfare.tag) ? welfare.tag.join(", ") : "";
+    const welfareText = stripHtmlAndCompact(welfare.welfare || "").slice(0, 260);
+    const welfareLine = [welfareTags, welfareText].filter(Boolean).join(" / ");
+
+    // Build compact JD text optimized for batch LLM evaluation (~1,400 chars cap)
+    const parts = [];
+    if (desc) parts.push(`【工作內容】${desc.slice(0, 750)}`);
+    if (reqMeta) parts.push(`【條件】${reqMeta}`);
+    if (otherReq) parts.push(`【其他條件】${otherReq.slice(0, 500)}`);
+    if (welfareLine) parts.push(`【福利】${welfareLine.slice(0, 220)}`);
+    const jdCompact = parts.join("\n").slice(0, 1600);
+
+    const workMode = detect104WorkMode(
+      jobDetail,
+      `${role} ${desc} ${otherReq} ${welfareLine}`,
+    );
+
+    return {
+      jobId: cleanId,
+      link: `https://www.104.com.tw/job/${cleanId}`,
+      company,
+      role,
+      rawSalary,
+      location,
+      workMode,
+      jdCompact,
+    };
+  } finally {
+    if (chrome.declarativeNetRequest?.updateSessionRules) {
+      chrome.declarativeNetRequest
+        .updateSessionRules({ removeRuleIds: [ruleId] })
+        .catch(() => {});
+    }
+  }
+}
+
+function buildBatchPrompt(jobs) {
+  const compactJobs = jobs.map((j, idx) => ({
+    id: j.id ?? idx + 1,
+    co: j.company || "",
+    role: j.role || "",
+    sal: j.rawSalary || "",
+    loc: j.location || "",
+    modeHint: j.workMode || "Onsite",
+    jd: (j.jdCompact || j.jdText || "").slice(0, 1500),
+  }));
+
+  return `You are a technical career advisor batch-evaluating ${compactJobs.length} job postings against this candidate profile:
+${CANDIDATE_PROFILE}
+
+Rubric (Score 1-5 each; Comp & Tech are weighted 2x in final score, and <=1 triggers Hard Veto to Tier C):
+- scoreComp (購買力, 2x): Realistic annual TWD offer for THIS candidate (~3 yrs hands-on Data/AI Eng, 6+ yrs total data):
+  NT$1.6M+=5, NT$1.35M–1.6M=4, NT$1.1M–1.35M=3, NT$900K–1.1M=2, <NT$900K=1 (Hard Veto).
+  If "待遇面議", estimate realistically based on company tier/industry/role.
+- scoreTech (技術與發展, 2x): Modern data/AI/RAG/cloud/Airflow/API ownership=5, standard prod ETL/BI=3, legacy/ops-heavy=2, wrong career track (PM/Marketing/Sales), pure legacy maintenance, OR disguised non-eng roles (IT support, ISO/compliance paperwork, no-code/low-code "AI" with no real coding stack)=1 (Hard Veto).
+- scoreLoc (純物理通勤與簽證): Pure physical commute from No. 10, Sec. 3, Bade Rd., Songshan Dist., Taipei City or visa feasibility ONLY (do NOT factor WFH/Hybrid here):
+  Within 20 min scooter ride (or local/easy visa)=5, 20-35 min=3, >35 min or hard visa=1.
+- scoreCult (純工程文化與團隊體質): Engineering culture, code review, tech debt, growth & industry outlook ONLY (do NOT factor PTO/WFH/office hardware here):
+  Strong modern eng culture & growth=5, standard/neutral=3, toxic/heavy bureaucracy/red flags=1.
+- qolMod (生活品質與制度紅利, -2 to +2):
+  +1 for PTO better than 台灣勞基法 (>=12-15d Day-1 PTO),
+  +1 for Hybrid/Remote flexibility,
+  -1 for old office/poor hardware,
+  -1 for strict punch-in/high-stress OT or excessive non-eng chores.
+
+---
+### Output Instructions (STRICT)
+Evaluate ALL ${compactJobs.length} jobs below independently—do NOT skip any job and do NOT drift scores across items.
+Output ONLY a single valid \`\`\`json code block containing a JSON array of exactly ${compactJobs.length} objects (no extra prose before or after), matching this compact schema:
+
+\`\`\`json
+[
+  {
+    "id": 1,
+    "comp": "NT$1.35M–1.6M (est. from 面議)",
+    "workMode": "Onsite | Hybrid | Remote",
+    "techStack": "Python, SQL, Airflow, Docker",
+    "mustHaveMatch": "🟢 匹配項｜🟡 需補強項",
+    "niceToHaveMatch": "🟢 加分項｜🟡 可替代項",
+    "redFlags": "🔴 Kubernetes, Kafka (純英文標準化關鍵字，無則 None)",
+    "cvAction": "1-2項精簡履歷調整與量化建議",
+    "scoreComp": 3,
+    "scoreTech": 3,
+    "scoreLoc": 5,
+    "scoreCult": 3,
+    "qolMod": 0,
+    "jdSummary": "1-2句繁體中文職責摘要",
+    "notes": "[結論] 主力目標/練手感/探測職等/跳過 + 一句話定位\\n[隱藏紅旗] 1-2項關鍵風險\\n[亮點與破局] 優勢與談薪/面試切入點"
+  }
+]
+\`\`\`
+
+Rules:
+- Keep \`id\` identical to the input \`id\`. Do NOT output \`company\`, \`role\`, \`location\`, or \`link\` (mapped locally by \`id\`).
+- \`workMode\` must be strictly \`"Onsite"\`, \`"Hybrid"\`, or \`"Remote"\`.
+- \`scoreComp\`, \`scoreTech\`, \`scoreLoc\`, \`scoreCult\` must be integers 1–5; \`qolMod\` integer -2 to 2.
+- Keep text fields concise so the full ${compactJobs.length}-item JSON array is never truncated.
+
+Jobs Batch (${compactJobs.length} items, compact JSON):
+${JSON.stringify(compactJobs)}`;
+}
 
 function buildBasePrompt(scraped) {
   const jdText =
@@ -127,6 +404,8 @@ function buildManualPrompt(scraped) {
 
 \`\`\`json
 {
+  "company": "Company name from the job posting",
+  "role": "Job title from the job posting",
   "comp": "Realistic annual TWD estimate for this candidate (e.g. \\"NT$1.35M–1.6M (est. from 面議)\\" or converted monthly*14)",
   "workMode": "Onsite | Hybrid | Remote (choose exactly one)",
   "techStack": "Comma-separated key technologies from the JD",
@@ -148,7 +427,7 @@ Rules for the JSON block:
 - \`workMode\` must be strictly one of: \`"Onsite"\`, \`"Hybrid"\`, or \`"Remote"\`.
 - \`scoreComp\`, \`scoreTech\`, \`scoreLoc\`, \`scoreCult\` must be integers from 1 to 5.
 - \`qolMod\` must be an integer from -2 to 2.
-- All 14 keys are required; do not add comments inside the JSON block.`;
+- All 16 keys are required; do not add comments inside the JSON block.`;
 }
 
 async function scoreWithGemini(scraped) {
@@ -177,6 +456,14 @@ async function scoreWithGemini(scraped) {
       responseSchema: {
         type: "OBJECT",
         properties: {
+          company: {
+            type: "STRING",
+            description: "Company name from the job posting",
+          },
+          role: {
+            type: "STRING",
+            description: "Job title from the job posting",
+          },
           comp: {
             type: "STRING",
             description:
@@ -219,6 +506,8 @@ async function scoreWithGemini(scraped) {
           },
         },
         required: [
+          "company",
+          "role",
           "comp",
           "workMode",
           "techStack",

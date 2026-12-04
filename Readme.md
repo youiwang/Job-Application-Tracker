@@ -32,9 +32,13 @@ A Manifest V3 Chrome extension for tracking job applications in Google Sheets. I
 
 - `https://www.104.com.tw/job/*`
 - `https://104.com.tw/job/*`
+- `https://pda.104.com.tw/work/JobStore*` (Batch Score/Upsert on `status=notApply`, Status Sync on `status=apply` & `status=off`)
 - `https://www.google.com/about/careers/applications/jobs/results/*`
+- `https://trendmicro.wd3.myworkdayjobs.com/*`
+- `https://job-boards.greenhouse.io/appier*`
+- `https://boards.greenhouse.io/appier*`
 
-The content script waits for a page heading, injects `+ Score & Save`, and replaces it with a saved-score badge after a successful lookup.
+The content script waits for a page heading, injects `+ Track Job`, and replaces it with a saved-score badge after a successful lookup. On 104's Saved Jobs (`JobStore`) page, it injects row badges and a floating batch sync button.
 
 ## Google Sheet Requirements
 
@@ -44,7 +48,7 @@ Create a sheet named `Applications`. Starting at row 4, use these columns:
 | -----: | ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 |      A | Tier                         | Formula; never written by the extension                                                                           |
 |      B | Total score                  | Formula; never written by the extension                                                                           |
-|      C | Status                       | `Wishlist`, `Applied`, `OA/Take-home`, `1st Round`, `2nd Round`, `Final Round`, `Offer`, `Rejected`, or `Ghosted` |
+|      C | Status                       | `Wishlist`, `Applied`, `OA/Take-home`, `1st Round`, `2nd Round`, `Final Round`, `Offer`, `Rejected`, `Ghosted`, or `Closed` |
 |      D | Region                       | `TW`, `US`, or `EU`                                                                                               |
 |      E | Company                      |                                                                                                                   |
 |      F | Role                         |                                                                                                                   |
@@ -65,7 +69,7 @@ Create a sheet named `Applications`. Starting at row 4, use these columns:
 |      U | JD summary                   |                                                                                                                   |
 |      V | Notes                        |                                                                                                                   |
 |      W | Link                         | Canonical job URL                                                                                                 |
-|      X | Source                       | 104 or Google Careers                                                                                             |
+|      X | Source                       | 104, Google Careers, Trend Micro Careers, or Appier Careers                                                       |
 |      Y | CV version                   |                                                                                                                   |
 |      Z | Applied date                 |                                                                                                                   |
 |     AA | OA / test date               |                                                                                                                   |
@@ -169,18 +173,34 @@ Both `config.js` and `profile.js` are ignored by Git.
 
 ## Daily Use
 
-1. Open a supported 104 or Google Careers job page.
-2. Click `+ Score & Save`.
+### Fast Batch Workflow (104 Saved Jobs — Recommended)
+
+1. While browsing 104, simply star interesting jobs with 104's native `☆ 儲存`.
+2. Open `https://pda.104.com.tw/work/JobStore?status=notApply` (or click **⚡ 前往 104 儲存工作** in the extension popup).
+3. Click **⚡ Batch Sync** in the bottom-right corner.
+4. Choose **🆕 僅未在 Sheet** (default) or **📋 全部未應徵**, and pick a chunk size (`5`, `8` default, or `10`). If 104 paginates your list, click **📜 載入全部** first.
+5. Click **📥 抓取 JD 並切分為 N 組 Prompt** to fetch full JDs in the background.
+6. For each chunk: **📋 複製 Prompt** → paste into ChatGPT / Gemini Web → copy the JSON array reply → click **📋 貼上剪貼簿並解析** → preview Tiers/scores → click **💾 Upsert** (per chunk or all at once).
+7. Periodically open `JobStore?status=off` (click **🧹 Sync Closed**) or `JobStore?status=apply` (click **✅ Sync Applied**) to batch-update matching Sheet rows to `Closed` or `Applied`.
+
+> Note: Run **Job Tracker → 🏷️ 更新狀態下拉選單 (加入 Closed)** once in Google Sheets if your Status column has strict dropdown validation, and redeploy `code.gs` as a **New version** after updating it.
+
+### Single-Job Workflow (104 / Google Careers / TrendAI / Appier)
+
+1. Open a supported job page.
+2. Click `+ Track Job`.
 3. Review or edit the drawer fields.
 4. Choose either:
    - **Gemini API:** send the JD directly to Gemini and prefill the form.
-   - **Manual analysis:** open the deep-analysis panel, copy the prompt, paste the AI response, then parse it with **解析並填入表單**.
+   - **Manual analysis:** open the deep-analysis panel (copies prompt automatically), paste the AI response (or click **📋 貼上並解析**), then verify the prefilled form.
 5. Click **儲存至 Google Sheet**.
 
 Existing records show a green badge containing their tier and total score. Opening the drawer reloads the record so recent manual Sheet edits are reflected.
 
 The AI response can contain a final ` ```json` block or an object with these fields:
 
+- `company`
+- `role`
 - `comp`
 - `workMode`
 - `techStack`

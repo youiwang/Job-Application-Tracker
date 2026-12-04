@@ -1,12 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "Job Tracker Sync (104 / Google / TrendAI)",
-  "version": "1.2.0",
-  "permissions": ["storage", "activeTab"],
+  "name": "Job Tracker Sync (104 / Google / TrendAI / Appier)",
+  "version": "1.4.0",
+  "permissions": ["storage", "activeTab", "declarativeNetRequest"],
   "host_permissions": [
     "https://*.104.com.tw/*",
     "https://www.google.com/*",
     "https://trendmicro.wd3.myworkdayjobs.com/*",
+    "https://job-boards.greenhouse.io/*",
+    "https://boards.greenhouse.io/*",
     "https://script.google.com/*",
     "https://script.googleusercontent.com/*",
     "https://generativelanguage.googleapis.com/*"
@@ -23,8 +25,12 @@
       "matches": [
         "https://www.104.com.tw/job/*",
         "https://104.com.tw/job/*",
+        "https://pda.104.com.tw/work/JobStore*",
+        "https://pda.104.com.tw/work/jobStore*",
         "https://www.google.com/about/careers/applications/jobs/results/*",
-        "https://trendmicro.wd3.myworkdayjobs.com/*"
+        "https://trendmicro.wd3.myworkdayjobs.com/*",
+        "https://job-boards.greenhouse.io/appier*",
+        "https://boards.greenhouse.io/appier*"
       ],
       "js": ["content.js"],
       "run_at": "document_idle"
