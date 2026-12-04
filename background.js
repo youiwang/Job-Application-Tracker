@@ -4,6 +4,43 @@ const APPS_SCRIPT_URL = CONFIG.APPS_SCRIPT_URL;
 const SECRET_TOKEN = CONFIG.SECRET_TOKEN;
 const GEMINI_API_KEY = CONFIG.GEMINI_API_KEY;
 
+function extractHtmlErrorText(html) {
+  if (!html) return "";
+  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const raw = bodyMatch ? bodyMatch[1] : html;
+  const cleaned = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#39;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned) return cleaned.slice(0, 300);
+  if (titleMatch) return titleMatch[1].trim().slice(0, 150);
+  return html.slice(0, 150);
+}
+
+async function parseAppsScriptResponse(res) {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    console.error("[JTS-GAS] Non-JSON response", {
+      status: res.status,
+      url: res.url,
+      snippet: text.slice(0, 2000),
+    });
+    const detail = extractHtmlErrorText(text);
+    throw new Error(`Apps Script 錯誤 (Status ${res.status}): ${detail}`);
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "LOOKUP_JOB") {
     const params = new URLSearchParams({
@@ -13,16 +50,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       role: msg.role || "",
     });
     fetch(`${APPS_SCRIPT_URL}?${params.toString()}`, { credentials: "omit" })
-      .then(async (r) => {
-        const text = await r.text();
-        try {
-          return JSON.parse(text);
-        } catch (e) {
-          throw new Error(
-            `Invalid JSON (Status ${r.status}): ${text.slice(0, 50)}...`,
-          );
-        }
-      })
+      .then(parseAppsScriptResponse)
       .then((data) => sendResponse(data))
       .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;
@@ -35,16 +63,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       body: JSON.stringify({ token: SECRET_TOKEN, record: msg.record }),
       credentials: "omit",
     })
-      .then(async (r) => {
-        const text = await r.text();
-        try {
-          return JSON.parse(text);
-        } catch (e) {
-          throw new Error(
-            `Invalid JSON (Status ${r.status}): ${text.slice(0, 50)}...`,
-          );
-        }
-      })
+      .then(parseAppsScriptResponse)
       .then((data) => sendResponse(data))
       .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;

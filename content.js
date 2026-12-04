@@ -123,17 +123,57 @@ function applyScoredToForm(drawer, s) {
   }
 }
 
+function extractGoogleJobRole() {
+  const genericHeading =
+    /^(job details|google careers|search jobs|minimum qualifications|preferred qualifications|about the job|responsibilities|locations?)$/i;
+
+  const candidates = [
+    ...document.querySelectorAll("h1, h2.p1N2lc, main h2, [role='main'] h2"),
+  ]
+    .map((el) => el.innerText?.trim() || "")
+    .filter((t) => t && !genericHeading.test(t));
+
+  if (candidates.length > 0) return candidates[0];
+
+  const metaTitle = (
+    document.querySelector('meta[property="og:title"]')?.content ||
+    document.title ||
+    ""
+  )
+    .replace(/\s*[—–|-]\s*Google Careers.*$/i, "")
+    .trim();
+  if (metaTitle && !genericHeading.test(metaTitle)) return metaTitle;
+
+  const slug = window.location.pathname.split("/").filter(Boolean).pop() || "";
+  return slug
+    .replace(/^\d+-/, "")
+    .replace(/-/g, " ")
+    .trim();
+}
+
+const VISA_OPTIONS = [
+  "Local (TW)",
+  "Visa Sponsored + Reloc",
+  "Visa Sponsored Only",
+  "No Sponsorship",
+  "Unclear",
+];
+
+function normalizeVisaOption(val, region) {
+  if (VISA_OPTIONS.includes(val)) return val;
+  if (region === "TW") return "Local (TW)";
+  return "Unclear";
+}
+
 function scrapeGoogleJobsPage() {
-  const role =
-    document.querySelector("h1")?.innerText?.trim() ||
-    document.querySelector('meta[property="og:title"]')?.content?.trim() ||
-    "";
+  const role = extractGoogleJobRole();
   const main =
     document.querySelector("main") ||
     document.querySelector('[role="main"]') ||
     document.querySelector("article") ||
     document.body;
   const pageText = main?.innerText?.trim() || "";
+  const headerSnippet = pageText.slice(0, 600);
 
   let location = "";
   const remoteLocationMatch = pageText.match(
@@ -148,6 +188,13 @@ function scrapeGoogleJobsPage() {
     if (locationMatch) location = locationMatch[1].trim();
   }
 
+  if (!location && /\btaiwan\b/i.test(headerSnippet)) {
+    const twCityMatch = headerSnippet.match(
+      /([A-Za-z\s-]+,\s*Taiwan)/i,
+    );
+    location = twCityMatch ? twCityMatch[1].trim() : "Taiwan";
+  }
+
   if (!location) {
     const bodyLocationMatch = pageText.match(
       /\b(Australia|Austria|Belgium|Canada|China|Denmark|France|Germany|Hong Kong|India|Ireland|Italy|Japan|Netherlands|Singapore|South Korea|Spain|Sweden|Taiwan|United Kingdom|United States)\b/i,
@@ -156,7 +203,9 @@ function scrapeGoogleJobsPage() {
   }
 
   const normalizedLocation = location.toLowerCase();
-  const region = normalizedLocation.includes("taiwan")
+  const hasTaiwan =
+    normalizedLocation.includes("taiwan") || /\btaiwan\b/i.test(headerSnippet);
+  const region = hasTaiwan
     ? "TW"
     : normalizedLocation.includes("united states") ||
         /\b(us|usa)\b/i.test(location)
@@ -164,11 +213,21 @@ function scrapeGoogleJobsPage() {
       : "EU";
 
   const isRemote = /remote/i.test(pageText) && !/not remote/i.test(pageText);
+  const noSponsor =
+    /does not sponsor|no sponsorship|not eligible for.{0,30}sponsorship|without.{0,20}sponsorship/i.test(
+      pageText,
+    );
+  const visa =
+    region === "TW"
+      ? "Local (TW)"
+      : noSponsor
+        ? "No Sponsorship"
+        : "Unclear";
 
   return {
     link: window.location.href.split("?")[0].replace(/\/+$/, ""),
     region,
-    visa: region === "TW" ? "Need verification" : "Need sponsorship",
+    visa,
     source: "Google Careers",
     status: "Wishlist",
     role,
@@ -180,13 +239,157 @@ function scrapeGoogleJobsPage() {
   };
 }
 
-function scrapeCurrentPage() {
+function isTaiwanLocation(text) {
+  return /\b(taiwan|taipei|new taipei|taoyuan|hsinchu|taichung|tainan|kaohsiung|changhua|keelung|chiayi)\b|台灣|臺灣|台北|臺北|新北|桃園|新竹|台中|臺中|台南|臺南|高雄|彰化/i.test(
+    text || "",
+  );
+}
+
+function inferRegion(locationText, fallbackText) {
+  const loc = locationText || "";
+  if (isTaiwanLocation(loc) || isTaiwanLocation(fallbackText || "")) {
+    return "TW";
+  }
   if (
+    /united states|\b(us|usa)\b/i.test(loc)
+  ) {
+    return "US";
+  }
+  return "EU";
+}
+
+function isWorkdayPage() {
+  return window.location.hostname.endsWith(".myworkdayjobs.com");
+}
+
+function isGoogleCareersPage() {
+  return (
     window.location.hostname === "www.google.com" &&
     window.location.pathname.includes(
       "/about/careers/applications/jobs/results/",
     )
+  );
+}
+
+function scrapeWorkdayPage() {
+  const headerEl = document.querySelector(
+    '[data-automation-id="jobPostingHeader"]',
+  );
+  let role = headerEl?.innerText?.trim() || "";
+  if (!role) {
+    const slug = window.location.pathname.split("/").filter(Boolean).pop() || "";
+    role = slug
+      .replace(/^XMLNAME-+/i, "")
+      .replace(/_R\d+$/i, "")
+      .replace(/-+/g, " ")
+      .trim();
+  }
+
+  const locationNodes = [
+    ...document.querySelectorAll('[data-automation-id="locations"] dd'),
+  ]
+    .map((el) => el.innerText?.trim())
+    .filter(Boolean);
+  let location = locationNodes.join(", ");
+  if (!location) {
+    const locBlock = document
+      .querySelector('[data-automation-id="locations"]')
+      ?.innerText?.replace(/^locations?\s*/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (locBlock) location = locBlock;
+  }
+  if (!location) {
+    // Workday URL pattern: /<locale>/<site>/job/<Location>/<Slug>
+    const pathMatch = window.location.pathname.match(/\/job\/([^/]+)\//i);
+    if (pathMatch) {
+      location = decodeURIComponent(pathMatch[1]).replace(/-/g, " ").trim();
+    }
+  }
+
+  const remoteTypeText =
+    document
+      .querySelector('[data-automation-id="remoteType"] dd')
+      ?.innerText?.trim() ||
+    document
+      .querySelector('[data-automation-id="remoteType"]')
+      ?.innerText?.replace(/^remote type\s*/i, "")
+      .trim() ||
+    "";
+  const timeTypeText =
+    document.querySelector('[data-automation-id="time"] dd')?.innerText?.trim() ||
+    "";
+  const reqIdText =
+    document
+      .querySelector('[data-automation-id="requisitionId"] dd')
+      ?.innerText?.trim() || "";
+
+  const descEl =
+    document.querySelector('[data-automation-id="jobPostingDescription"]') ||
+    document.querySelector('[data-automation-id="jobPostingPage"]') ||
+    document.querySelector("main") ||
+    document.querySelector('[role="main"]');
+  const descText = descEl?.innerText?.trim() || "";
+
+  const metaLines = [
+    location ? `Location: ${location}` : "",
+    remoteTypeText ? `Work Mode: ${remoteTypeText}` : "",
+    timeTypeText ? `Time Type: ${timeTypeText}` : "",
+    reqIdText ? `Req ID: ${reqIdText}` : "",
+  ].filter(Boolean);
+  const jdText = metaLines.length
+    ? `${metaLines.join("\n")}\n\n${descText}`
+    : descText;
+
+  const region = inferRegion(location, "");
+  const noSponsor =
+    /does not sponsor|no sponsorship|not eligible for.{0,30}sponsorship|without.{0,20}sponsorship/i.test(
+      descText,
+    );
+  const visa =
+    region === "TW"
+      ? "Local (TW)"
+      : noSponsor
+        ? "No Sponsorship"
+        : "Unclear";
+
+  let workMode = "Onsite";
+  if (/hybrid/i.test(remoteTypeText) || /\bhybrid\b/i.test(descText)) {
+    workMode = "Hybrid";
+  } else if (
+    /remote/i.test(remoteTypeText) ||
+    (/\bremote\b/i.test(descText) && !/not remote/i.test(descText))
   ) {
+    workMode = "Remote";
+  }
+
+  const isTrendMicro = window.location.hostname
+    .toLowerCase()
+    .startsWith("trendmicro.");
+  const company = isTrendMicro
+    ? "TrendAI (Trend Micro)"
+    : window.location.hostname.split(".")[0];
+
+  return {
+    link: window.location.href.split("?")[0].replace(/\/+$/, ""),
+    region,
+    visa,
+    source: isTrendMicro ? "Trend Micro Careers" : "Workday",
+    status: "Wishlist",
+    role,
+    company,
+    rawSalary: "",
+    location,
+    jdText,
+    workMode,
+  };
+}
+
+function scrapeCurrentPage() {
+  if (isWorkdayPage()) {
+    return scrapeWorkdayPage();
+  }
+  if (isGoogleCareersPage()) {
     return scrapeGoogleJobsPage();
   }
   return scrape104Page();
@@ -320,6 +523,7 @@ async function openDrawer() {
       boxShadow: "-4px 0 20px rgba(0,0,0,0.2)",
       zIndex: "100000",
       padding: "18px",
+      boxSizing: "border-box",
       overflowY: "auto",
       fontFamily: "sans-serif",
       fontSize: "13px",
@@ -432,12 +636,17 @@ function renderDrawerForm(drawer) {
       </div>
     </div>
 
-    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;background:#f1f5f9;padding:8px;border-radius:6px;margin-bottom:10px;text-align:center;">
-      <div><div style="font-size:11px;">購買力</div><input id="jts-s1" type="number" min="1" max="5" value="${data.scoreComp}" style="width:100%;text-align:center;" /></div>
-      <div><div style="font-size:11px;">技術</div><input id="jts-s2" type="number" min="1" max="5" value="${data.scoreTech}" style="width:100%;text-align:center;" /></div>
-      <div><div style="font-size:11px;">通勤</div><input id="jts-s3" type="number" min="1" max="5" value="${data.scoreLoc}" style="width:100%;text-align:center;" /></div>
-      <div><div style="font-size:11px;">文化</div><input id="jts-s4" type="number" min="1" max="5" value="${data.scoreCult}" style="width:100%;text-align:center;" /></div>
-      <div><div style="font-size:11px;">QoL</div><input id="jts-qol" type="number" min="-2" max="2" value="${data.qolMod}" style="width:100%;text-align:center;" /></div>
+    <label>簽證 / 搬遷</label>
+    <select id="jts-visa" style="width:100%;padding:6px;margin:4px 0 10px;">
+      ${VISA_OPTIONS.map((v) => `<option value="${v}" ${normalizeVisaOption(data.visa, data.region) === v ? "selected" : ""}>${v}</option>`).join("")}
+    </select>
+
+    <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;align-items:end;background:#f1f5f9;padding:8px;border-radius:6px;margin-bottom:10px;text-align:center;">
+      <div><div style="font-size:11px;line-height:16px;height:16px;margin-bottom:4px;">購買力</div><input id="jts-s1" type="number" min="1" max="5" value="${data.scoreComp}" style="width:100%;box-sizing:border-box;padding:3px 2px;text-align:center;" /></div>
+      <div><div style="font-size:11px;line-height:16px;height:16px;margin-bottom:4px;">技術</div><input id="jts-s2" type="number" min="1" max="5" value="${data.scoreTech}" style="width:100%;box-sizing:border-box;padding:3px 2px;text-align:center;" /></div>
+      <div><div style="font-size:11px;line-height:16px;height:16px;margin-bottom:4px;">通勤</div><input id="jts-s3" type="number" min="1" max="5" value="${data.scoreLoc}" style="width:100%;box-sizing:border-box;padding:3px 2px;text-align:center;" /></div>
+      <div><div style="font-size:11px;line-height:16px;height:16px;margin-bottom:4px;">文化</div><input id="jts-s4" type="number" min="1" max="5" value="${data.scoreCult}" style="width:100%;box-sizing:border-box;padding:3px 2px;text-align:center;" /></div>
+      <div><div style="font-size:11px;line-height:16px;height:16px;margin-bottom:4px;">QoL</div><input id="jts-qol" type="number" min="-2" max="2" value="${data.qolMod}" style="width:100%;box-sizing:border-box;padding:3px 2px;text-align:center;" /></div>
     </div>
 
     <label>技術棧</label>
@@ -464,7 +673,7 @@ function renderDrawerForm(drawer) {
     <button id="jts-save-btn" style="width:100%;padding:10px;background:#059669;color:#fff;border:none;border-radius:6px;font-weight:700;cursor:pointer;">
       💾 儲存至 Google Sheet
     </button>
-    <div id="jts-msg" style="margin-top:8px;font-size:12px;color:#059669;"></div>
+    <div id="jts-msg" style="margin-top:8px;padding-bottom:12px;font-size:12px;color:#059669;word-break:break-word;"></div>
   `;
 
   drawer.querySelector("#jts-close").onclick = () => {
@@ -568,7 +777,12 @@ function renderDrawerForm(drawer) {
         rowIndex: currentRecord?.rowIndex || null,
         status: drawer.querySelector("#jts-status").value,
         region: currentRecord?.region || scrapedCache.region || "TW",
-        visa: currentRecord?.visa || scrapedCache.visa || "Local (TW)",
+        visa: normalizeVisaOption(
+          drawer.querySelector("#jts-visa")?.value ||
+            currentRecord?.visa ||
+            scrapedCache.visa,
+          currentRecord?.region || scrapedCache.region || "TW",
+        ),
         source: currentRecord?.source || scrapedCache.source || "104",
         link: scrapedCache.link,
         company: drawer.querySelector("#jts-company").value,
@@ -602,9 +816,16 @@ function renderDrawerForm(drawer) {
           tier: res.tier,
           totalScore: res.totalScore,
         };
-        injectButton(`✓ ${res.tier} (${res.totalScore}分)`, true);
+        const tierLabel = res.tier || "Saved";
+        const scoreLabel =
+          res.totalScore !== "" &&
+          res.totalScore !== null &&
+          res.totalScore !== undefined
+            ? `${res.totalScore}分`
+            : "-";
+        injectButton(`✓ ${tierLabel} (${scoreLabel})`, true);
         msgEl.style.color = "#059669";
-        msgEl.textContent = `已同步至第 ${res.rowIndex} 列 (${res.tier} /${res.totalScore}分)`;
+        msgEl.textContent = `已同步至第 ${res.rowIndex} 列 (${tierLabel} / ${scoreLabel})`;
       } else {
         msgEl.style.color = "#dc2626";
         msgEl.textContent = "儲存失敗: " + (res?.error || "未收到回應");
@@ -621,22 +842,60 @@ function renderDrawerForm(drawer) {
   };
 }
 
-// Wait until the job-site SPA renders <h1>, then inject button & run initial lookup
-let lastUrl = location.href;
+function getCurrentJobReadyKey() {
+  const baseUrl = location.href.split("?")[0].replace(/\/+$/, "");
+
+  if (isWorkdayPage()) {
+    const header = document
+      .querySelector('[data-automation-id="jobPostingHeader"]')
+      ?.innerText?.trim();
+    const desc = document
+      .querySelector('[data-automation-id="jobPostingDescription"]')
+      ?.innerText?.trim();
+    if (header && desc) {
+      return `${baseUrl}::${header}`;
+    }
+    return null;
+  }
+
+  if (isGoogleCareersPage()) {
+    const role = extractGoogleJobRole();
+    return role ? `${baseUrl}::${role}` : null;
+  }
+
+  const h1 = document.querySelector("h1")?.innerText?.trim();
+  return h1 ? `${baseUrl}::${h1}` : null;
+}
+
+// Wait until the job-site SPA renders the job detail, then inject button & run initial lookup
+let lastJobKey = null;
 setInterval(async () => {
-  if (location.href !== lastUrl) {
-    lastUrl = location.href;
+  const jobKey = getCurrentJobReadyKey();
+
+  if (!jobKey) {
+    if (lastJobKey !== null) {
+      lastJobKey = null;
+      currentRecord = null;
+      const btn = document.getElementById("jts-trigger-btn");
+      if (btn) btn.remove();
+      const drawer = document.getElementById("jts-drawer");
+      if (drawer) drawer.style.display = "none";
+    }
+    return;
+  }
+
+  if (jobKey !== lastJobKey) {
+    lastJobKey = jobKey;
     currentRecord = null;
     const btn = document.getElementById("jts-trigger-btn");
     if (btn) btn.remove();
-  }
+    const drawer = document.getElementById("jts-drawer");
+    if (drawer) drawer.style.display = "none";
 
-  const h1 = document.querySelector("h1");
-  if (
-    h1 &&
-    h1.innerText.trim() &&
-    !document.getElementById("jts-trigger-btn")
-  ) {
+    scrapedCache = scrapeCurrentPage();
+    injectButton("+ Score & Save", false);
+    await syncWithSheet();
+  } else if (!document.getElementById("jts-trigger-btn")) {
     scrapedCache = scrapeCurrentPage();
     injectButton("+ Score & Save", false);
     await syncWithSheet();

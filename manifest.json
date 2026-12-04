@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
-  "name": "104 & Google Careers Job Tracker Sync",
-  "version": "1.1.0",
+  "name": "Job Tracker Sync (104 / Google / TrendAI)",
+  "version": "1.2.0",
   "permissions": ["storage", "activeTab"],
   "host_permissions": [
     "https://*.104.com.tw/*",
     "https://www.google.com/*",
+    "https://trendmicro.wd3.myworkdayjobs.com/*",
     "https://script.google.com/*",
     "https://script.googleusercontent.com/*",
     "https://generativelanguage.googleapis.com/*"
@@ -22,7 +23,8 @@
       "matches": [
         "https://www.104.com.tw/job/*",
         "https://104.com.tw/job/*",
-        "https://www.google.com/about/careers/applications/jobs/results/*"
+        "https://www.google.com/about/careers/applications/jobs/results/*",
+        "https://trendmicro.wd3.myworkdayjobs.com/*"
       ],
       "js": ["content.js"],
       "run_at": "document_idle"
