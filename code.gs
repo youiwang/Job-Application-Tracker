@@ -136,14 +136,15 @@ function doGet(e) {
   }
 }
 
-// Sort data rows (row 4 onward) by Tier (S -> A -> B -> C), then Total Score descending.
+// Sort data rows (row 4 onward) by Active first / Inactive (Rejected, Ghosted, Closed) at bottom,
+// then Tier (S -> A -> B -> C), then Total Score descending.
 // Returns the updated row index of trackedRow (if provided).
 function sortApplicationsSheet(sheet, trackedRow) {
   const lastRow = sheet.getLastRow();
   if (lastRow < 4) return trackedRow || 0;
 
   const rowCount = lastRow - 3;
-  const abValues = sheet.getRange(4, 1, rowCount, 2).getValues();
+  const abcValues = sheet.getRange(4, 1, rowCount, 3).getValues();
   const companies = sheet.getRange(4, COLS.company, rowCount, 1).getValues();
 
   let lastDataIndex = -1;
@@ -165,6 +166,11 @@ function sortApplicationsSheet(sheet, trackedRow) {
     "Tier B": 2,
     "Tier C": 1,
   };
+  const INACTIVE_STATUSES = {
+    closed: true,
+    rejected: true,
+    ghosted: true,
+  };
 
   const keys = [];
   for (let i = 0; i < numRows; i++) {
@@ -173,14 +179,21 @@ function sortApplicationsSheet(sheet, trackedRow) {
       keys.push(-1 - i);
       continue;
     }
-    const tierStr = String(abValues[i][0] || "").trim();
+    const tierStr = String(abcValues[i][0] || "").trim();
     const tierRank = TIER_RANK[tierStr] || 0;
-    const rawScore = abValues[i][1];
+    const rawScore = abcValues[i][1];
     const scoreNum =
       rawScore !== "" && rawScore !== null && !isNaN(Number(rawScore))
         ? Number(rawScore)
         : -100;
-    keys.push(tierRank * 100000000 + (scoreNum + 100) * 100000 + (100000 - i));
+    const statusStr = String(abcValues[i][2] || "").trim().toLowerCase();
+    const activeGroup = INACTIVE_STATUSES[statusStr] ? 0 : 1;
+    keys.push(
+      activeGroup * 10000000000 +
+        tierRank * 100000000 +
+        (scoreNum + 100) * 100000 +
+        Math.max(0, 100000 - i),
+    );
   }
 
   let alreadySorted = true;
@@ -220,7 +233,10 @@ function sortApplicationsMenu() {
     return;
   }
   sortApplicationsSheet(sheet);
-  ss.toast("✅ 已依 Tier (S → A → B → C) 與總分由高到低完成排序！", "Job Tracker");
+  ss.toast(
+    "✅ 已依 Tier (S → A → B → C) 與總分由高到低完成排序（Closed / Rejected / Ghosted 已移至最底）！",
+    "Job Tracker",
+  );
 }
 
 const VALID_VISA_VALUES = [
@@ -459,6 +475,9 @@ function handleBatchStatus(sheet, updates) {
   }
 
   SpreadsheetApp.flush();
+  if (updated > 0) {
+    sortApplicationsSheet(sheet);
+  }
   return { ok: true, updated, skipped, errors };
 }
 
