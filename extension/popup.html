@@ -1,0 +1,125 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <style>
+      body {
+        width: 268px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        padding: 12px;
+        margin: 0;
+        font-size: 13px;
+        color: #1e293b;
+      }
+      .title {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 8px;
+      }
+      .title strong {
+        color: #1e3a8a;
+        font-size: 14px;
+      }
+      .mode-box {
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        padding: 8px;
+        margin-bottom: 10px;
+      }
+      .mode-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: #475569;
+        margin-bottom: 6px;
+      }
+      .mode-group {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 4px;
+      }
+      .mode-btn {
+        padding: 6px 4px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        background: #fff;
+        color: #334155;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.15s;
+      }
+      .mode-btn.active {
+        background: #1e3a8a;
+        color: #fff;
+        border-color: #1e3a8a;
+      }
+      .mode-btn.active[data-mode="mcp"] {
+        background: #7c3aed;
+        border-color: #7c3aed;
+      }
+      .mode-btn.active[data-mode="api"] {
+        background: #0f766e;
+        border-color: #0f766e;
+      }
+      .mode-desc {
+        margin-top: 6px;
+        font-size: 11px;
+        line-height: 1.4;
+        color: #475569;
+      }
+      .nav-link {
+        display: block;
+        text-align: center;
+        padding: 8px;
+        margin-bottom: 8px;
+        color: #fff;
+        text-decoration: none;
+        border-radius: 6px;
+        font-weight: 600;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="title">
+      <strong>Job Tracker Sync</strong>
+      <span style="font-size: 11px; color: #64748b">v1.5.1</span>
+    </div>
+
+    <div class="mode-box">
+      <div class="mode-label">評分工作模式 (Manual / MCP / API)</div>
+      <div class="mode-group">
+        <button class="mode-btn" data-mode="manual">📋 Manual</button>
+        <button class="mode-btn" data-mode="mcp">🤖 MCP</button>
+        <button class="mode-btn" data-mode="api">✨ API</button>
+      </div>
+      <div id="mode-desc" class="mode-desc"></div>
+    </div>
+
+    <p style="color: #475569; line-height: 1.4; margin: 0 0 10px; font-size: 12px">
+      在 <b>104、Google Careers、TrendAI、Greenhouse 或 LinkedIn</b> 職缺頁點擊
+      <b>+ Track Job</b>，或到 <b>104 儲存工作</b> 批次同步。
+    </p>
+
+    <a
+      href="https://pda.104.com.tw/work/JobStore?status=notApply"
+      target="_blank"
+      class="nav-link"
+      style="background: #059669"
+    >
+      ⚡ 前往 104 儲存工作 (批次同步)
+    </a>
+    <a
+      href="https://docs.google.com/spreadsheets/d/1BrDaNZgIvQsG-i3sm7gPNJdr73ZXqfuZIzNw09T59Kk/edit"
+      target="_blank"
+      class="nav-link"
+      style="background: #1e3a8a; margin-bottom: 0"
+    >
+      開啟 Google Sheet
+    </a>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

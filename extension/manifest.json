@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "Job Tracker Sync (104 / Google / TrendAI / Greenhouse / LinkedIn)",
+  "version": "1.5.1",
+  "permissions": ["storage", "activeTab", "declarativeNetRequest"],
+  "host_permissions": [
+    "https://*.104.com.tw/*",
+    "https://www.google.com/*",
+    "https://trendmicro.wd3.myworkdayjobs.com/*",
+    "https://job-boards.greenhouse.io/*",
+    "https://job-boards.eu.greenhouse.io/*",
+    "https://boards.greenhouse.io/*",
+    "https://www.linkedin.com/*",
+    "https://script.google.com/*",
+    "https://script.googleusercontent.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Job Tracker Sync"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.104.com.tw/job/*",
+        "https://104.com.tw/job/*",
+        "https://pda.104.com.tw/work/JobStore*",
+        "https://pda.104.com.tw/work/jobStore*",
+        "https://www.google.com/about/careers/applications/jobs/results/*",
+        "https://trendmicro.wd3.myworkdayjobs.com/*",
+        "https://job-boards.greenhouse.io/*",
+        "https://job-boards.eu.greenhouse.io/*",
+        "https://boards.greenhouse.io/*",
+        "https://www.linkedin.com/jobs/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

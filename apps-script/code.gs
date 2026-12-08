@@ -1,0 +1,1121 @@
+const SHEET_NAME = "Applications";
+const SECRET_TOKEN =
+  PropertiesService.getScriptProperties().getProperty("SECRET_TOKEN");
+
+// Column mapping (1-indexed, matching your Applications tab: A=1, B=2, C=3 ... AH=34)
+const COLS = {
+  tier: 1, // A (formula - do not overwrite)
+  totalScore: 2, // B (formula - do not overwrite)
+  status: 3, // C: 目前狀態
+  region: 4, // D: 地區
+  company: 5, // E: 公司
+  role: 6, // F: 職稱
+  location: 7, // G: 地點
+  workMode: 8, // H: 工作型態
+  visa: 9, // I: 簽證/搬遷
+  comp: 10, // J: 薪資/總包
+  techStack: 11, // K: 技術
+  mustHaveMatch: 12, // L: 基本條件匹配
+  niceToHaveMatch: 13, // M: 加分條件匹配
+  redFlags: 14, // N: 核心短板
+  cvAction: 15, // O: 履歷調整重點
+  scoreComp: 16, // P: 購買力 (1-5)
+  scoreTech: 17, // Q: 技術與發展 (1-5)
+  scoreLoc: 18, // R: 通勤與簽證 (1-5)
+  scoreCult: 19, // S: 文化與福利 (1-5)
+  qolMod: 20, // T: QoL加減分 (-2~+2)
+  jdSummary: 21, // U: JD (存檔/摘要)
+  notes: 22, // V: 評語
+  link: 23, // W: Link
+  source: 24, // X: 管道/內推
+  cvVersion: 25, // Y: 履歷版本
+  appliedDate: 26, // Z: 履歷寄送時間
+  oaDate: 27, // AA: OA/測驗
+  round1: 28, // AB: 第1面
+  round2: 29, // AC: 第2面
+  round3: 30, // AD: 第3面+
+  nextAction: 31, // AE: 下次追蹤日
+  outcome: 32, // AF: 結束原因
+  lastSynced: 33, // AG: 最後同步時間
+  coverLetter: 34, // AH: Cover Letter (optional)
+};
+const MAX_TRACKED_COLS = COLS.coverLetter;
+
+function normalizeUrl(url) {
+  if (!url) return "";
+  return url
+    .split("?")[0]
+    .replace(/\/+$/, "")
+    .replace(/^https?:\/\/www\./i, "https://")
+    .replace(/^http:\/\//i, "https://")
+    .toLowerCase();
+}
+
+function normalizeMatchText(str) {
+  return String(str || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s*_\s*/g, "_")
+    .replace(/\s+/g, " ");
+}
+
+function jsonResponse(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
+    ContentService.MimeType.JSON,
+  );
+}
+
+// READ: Lookup existing row by URL (or company + role), or list all rows when action=list
+function doGet(e) {
+  try {
+    if (!e || !e.parameter || (e.parameter.token || "") !== SECRET_TOKEN) {
+      return jsonResponse({ ok: false, error: "Unauthorized" });
+    }
+
+    const sheet =
+      SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+    if (!sheet) {
+      return jsonResponse({
+        ok: false,
+        error: `找不到工作表 "${SHEET_NAME}"`,
+      });
+    }
+
+    const lastRow = sheet.getLastRow();
+    const action = (e.parameter.action || "").trim();
+
+    if (action === "list") {
+      if (lastRow < 4) return jsonResponse({ ok: true, jobs: [] });
+      const includeDetails = (e.parameter.includeDetails || "").trim() === "1";
+      const colCount = Math.min(sheet.getMaxColumns(), MAX_TRACKED_COLS);
+      const data = sheet.getRange(4, 1, lastRow - 3, colCount).getValues();
+      const jobs = [];
+      for (let i = 0; i < data.length; i++) {
+        const row = data[i];
+        const company = String(row[COLS.company - 1] || "").trim();
+        const role = String(row[COLS.role - 1] || "").trim();
+        const link = String(row[COLS.link - 1] || "").trim();
+        if (!company && !role && !link) continue;
+        const entry = {
+          rowIndex: i + 4,
+          tier: row[COLS.tier - 1] || "",
+          totalScore: row[COLS.totalScore - 1],
+          status: String(row[COLS.status - 1] || "").trim(),
+          company,
+          role,
+          link,
+          normalizedUrl: normalizeUrl(link),
+          appliedDate: row[COLS.appliedDate - 1] || "",
+        };
+        if (includeDetails) {
+          entry.region = String(row[COLS.region - 1] || "").trim();
+          entry.location = String(row[COLS.location - 1] || "").trim();
+          entry.workMode = String(row[COLS.workMode - 1] || "").trim();
+          entry.visa = String(row[COLS.visa - 1] || "").trim();
+          entry.comp = String(row[COLS.comp - 1] || "").trim();
+          entry.techStack = String(row[COLS.techStack - 1] || "").trim();
+          entry.mustHaveMatch = String(row[COLS.mustHaveMatch - 1] || "").trim();
+          entry.niceToHaveMatch = String(row[COLS.niceToHaveMatch - 1] || "").trim();
+          entry.redFlags = String(row[COLS.redFlags - 1] || "").trim();
+          entry.cvAction = String(row[COLS.cvAction - 1] || "").trim();
+          entry.scoreComp = row[COLS.scoreComp - 1];
+          entry.scoreTech = row[COLS.scoreTech - 1];
+          entry.scoreLoc = row[COLS.scoreLoc - 1];
+          entry.scoreCult = row[COLS.scoreCult - 1];
+          entry.qolMod = row[COLS.qolMod - 1];
+          entry.jdSummary = String(row[COLS.jdSummary - 1] || "").trim();
+          entry.notes = String(row[COLS.notes - 1] || "").trim();
+          entry.source = String(row[COLS.source - 1] || "").trim();
+          entry.cvVersion = String(row[COLS.cvVersion - 1] || "").trim();
+          entry.lastSynced = row[COLS.lastSynced - 1] || "";
+          entry.coverLetter = String(row[COLS.coverLetter - 1] || "").trim();
+        }
+        jobs.push(entry);
+      }
+      return jsonResponse({ ok: true, jobs });
+    }
+
+    if (lastRow < 4) return jsonResponse({ ok: true, found: false });
+
+    const targetUrl = normalizeUrl(e.parameter.url || "");
+    const targetCompany = normalizeMatchText(e.parameter.company || "");
+    const targetRole = normalizeMatchText(e.parameter.role || "");
+    const targetRolePrefix = targetRole.replace(/(?:\.{3}|…)+$/, "").trim();
+    const isTruncatedRole =
+      targetRole !== targetRolePrefix && targetRolePrefix.length >= 8;
+
+    const colCount = Math.min(sheet.getMaxColumns(), MAX_TRACKED_COLS);
+    const data = sheet.getRange(4, 1, lastRow - 3, colCount).getValues();
+
+    for (let i = 0; i < data.length; i++) {
+      const row = data[i];
+      const rowUrl = normalizeUrl(String(row[COLS.link - 1] || ""));
+      const rowCompany = normalizeMatchText(row[COLS.company - 1] || "");
+      const rowRole = normalizeMatchText(row[COLS.role - 1] || "");
+
+      const urlMatch = targetUrl && rowUrl && targetUrl === rowUrl;
+      const companyMatch = targetCompany && rowCompany === targetCompany;
+      const roleMatch =
+        targetRole &&
+        (rowRole === targetRole ||
+          (isTruncatedRole && rowRole.startsWith(targetRolePrefix)));
+      const nameMatch = companyMatch && roleMatch;
+
+      if (urlMatch || nameMatch) {
+        const record = { rowIndex: i + 4 };
+        for (const [key, colIdx] of Object.entries(COLS)) {
+          record[key] = colIdx <= colCount ? row[colIdx - 1] : "";
+        }
+        return jsonResponse({ ok: true, found: true, record });
+      }
+    }
+
+    return jsonResponse({ ok: true, found: false });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message || String(err) });
+  }
+}
+
+// Sort data rows (row 4 onward) by Active first / Inactive (Rejected, Ghosted, Closed) at bottom,
+// then Tier (S -> A -> B -> C), then Total Score descending.
+// Returns the updated row index of trackedRow (if provided).
+function sortApplicationsSheet(sheet, trackedRow) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 4) return trackedRow || 0;
+
+  const rowCount = lastRow - 3;
+  const abcValues = sheet.getRange(4, 1, rowCount, 3).getValues();
+  const companies = sheet.getRange(4, COLS.company, rowCount, 1).getValues();
+
+  let lastDataIndex = -1;
+  for (let i = rowCount - 1; i >= 0; i--) {
+    if (
+      String(companies[i][0] || "").trim() ||
+      (trackedRow && i + 4 === trackedRow)
+    ) {
+      lastDataIndex = i;
+      break;
+    }
+  }
+  if (lastDataIndex <= 0) return trackedRow || 0;
+
+  const numRows = lastDataIndex + 1;
+  const TIER_RANK = {
+    "Tier S": 4,
+    "Tier A": 3,
+    "Tier B": 2,
+    "Tier C": 1,
+  };
+  const INACTIVE_STATUSES = {
+    closed: true,
+    rejected: true,
+    ghosted: true,
+  };
+
+  const keys = [];
+  for (let i = 0; i < numRows; i++) {
+    const company = String(companies[i][0] || "").trim();
+    if (!company) {
+      keys.push(-1 - i);
+      continue;
+    }
+    const tierStr = String(abcValues[i][0] || "").trim();
+    const tierRank = TIER_RANK[tierStr] || 0;
+    const rawScore = abcValues[i][1];
+    const scoreNum =
+      rawScore !== "" && rawScore !== null && !isNaN(Number(rawScore))
+        ? Number(rawScore)
+        : -100;
+    const statusStr = String(abcValues[i][2] || "").trim().toLowerCase();
+    const activeGroup = INACTIVE_STATUSES[statusStr] ? 0 : 1;
+    keys.push(
+      activeGroup * 10000000000 +
+        tierRank * 100000000 +
+        (scoreNum + 100) * 100000 +
+        Math.max(0, 100000 - i),
+    );
+  }
+
+  let alreadySorted = true;
+  for (let i = 1; i < keys.length; i++) {
+    if (keys[i] > keys[i - 1]) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  if (alreadySorted) return trackedRow || 0;
+
+  sheet.insertColumnAfter(sheet.getMaxColumns());
+  const helperCol = sheet.getMaxColumns();
+  try {
+    sheet.getRange(4, helperCol, numRows, 1).setValues(keys.map((k) => [k]));
+    sheet
+      .getRange(4, 1, numRows, helperCol)
+      .sort([{ column: helperCol, ascending: false }]);
+  } finally {
+    sheet.deleteColumn(helperCol);
+  }
+  SpreadsheetApp.flush();
+
+  if (trackedRow && trackedRow >= 4 && trackedRow < 4 + numRows) {
+    const targetKey = keys[trackedRow - 4];
+    const sortedKeys = [...keys].sort((a, b) => b - a);
+    return sortedKeys.indexOf(targetKey) + 4;
+  }
+  return trackedRow || 0;
+}
+
+function sortApplicationsMenu() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_NAME);
+  if (!sheet) {
+    SpreadsheetApp.getUi().alert(`找不到工作表 "${SHEET_NAME}"`);
+    return;
+  }
+  sortApplicationsSheet(sheet);
+  ss.toast(
+    "✅ 已依 Tier (S → A → B → C) 與總分由高到低完成排序（Closed / Rejected / Ghosted 已移至最底）！",
+    "Job Tracker",
+  );
+}
+
+const VALID_VISA_VALUES = [
+  "Local (TW)",
+  "Visa Sponsored + Reloc",
+  "Visa Sponsored Only",
+  "No Sponsorship",
+  "Unclear",
+];
+
+function sanitizeVisa(record) {
+  if (record.visa !== undefined && record.visa !== null) {
+    const v = String(record.visa).trim();
+    if (!VALID_VISA_VALUES.includes(v)) {
+      record.visa = record.region === "TW" ? "Local (TW)" : "Unclear";
+    }
+  }
+}
+
+function ensureRowFormulas(sheet, targetRow) {
+  const totalScoreCell = sheet.getRange(targetRow, COLS.totalScore);
+  if (!totalScoreCell.getFormula()) {
+    totalScoreCell.setFormula(
+      `=IF(COUNTA(P${targetRow}:S${targetRow})<4, "", P${targetRow}*2 + Q${targetRow}*2 + R${targetRow} + S${targetRow} + N(T${targetRow}))`,
+    );
+  }
+  const tierCell = sheet.getRange(targetRow, COLS.tier);
+  if (!tierCell.getFormula()) {
+    tierCell.setFormula(
+      `=IF(B${targetRow}="", "", IF(OR(P${targetRow}<=1, Q${targetRow}<=1, B${targetRow}<16), "Tier C", IF(OR(P${targetRow}=2, Q${targetRow}=2), "Tier B", IF(B${targetRow}>=27, "Tier S", IF(B${targetRow}>=22, "Tier A", "Tier B")))))`,
+    );
+  }
+}
+
+function ensureCoverLetterColumn(sheet) {
+  if (sheet.getMaxColumns() < COLS.coverLetter) {
+    sheet.insertColumnsAfter(
+      sheet.getMaxColumns(),
+      COLS.coverLetter - sheet.getMaxColumns(),
+    );
+  }
+  const headerCell = sheet.getRange(3, COLS.coverLetter);
+  if (!String(headerCell.getValue() || "").trim()) {
+    headerCell.setValue("Cover Letter");
+  }
+}
+
+function buildRowLookupMaps(sheet) {
+  const lastRow = sheet.getLastRow();
+  const byUrl = {};
+  const byName = {};
+  const emptyRows = [];
+  if (lastRow < 4) {
+    return { byUrl, byName, emptyRows, nextAppendRow: 4 };
+  }
+
+  const colCount = Math.min(sheet.getMaxColumns(), MAX_TRACKED_COLS);
+  const data = sheet.getRange(4, 1, lastRow - 3, colCount).getValues();
+  for (let i = 0; i < data.length; i++) {
+    const rowIdx = i + 4;
+    const row = data[i];
+    const company = String(row[COLS.company - 1] || "").trim();
+    const role = String(row[COLS.role - 1] || "").trim();
+    const link = String(row[COLS.link - 1] || "").trim();
+    if (!company && !role && !link) {
+      emptyRows.push(rowIdx);
+      continue;
+    }
+    const normUrl = normalizeUrl(link);
+    if (normUrl && !byUrl[normUrl]) byUrl[normUrl] = rowIdx;
+    if (company && role) {
+      const nameKey = `${company.toLowerCase()}::${role.toLowerCase()}`;
+      if (!byName[nameKey]) byName[nameKey] = rowIdx;
+    }
+  }
+  return { byUrl, byName, emptyRows, nextAppendRow: lastRow + 1 };
+}
+
+function handleBatchUpsert(sheet, records) {
+  if (!Array.isArray(records) || records.length === 0) {
+    return { ok: true, inserted: 0, updated: 0, errors: [] };
+  }
+
+  const hasCoverLetterPayload = records.some(
+    (r) => r && r.coverLetter !== undefined && r.coverLetter !== null,
+  );
+  if (hasCoverLetterPayload) {
+    ensureCoverLetterColumn(sheet);
+  }
+
+  const sheetColCount = Math.min(sheet.getMaxColumns(), MAX_TRACKED_COLS);
+  const lookup = buildRowLookupMaps(sheet);
+  let inserted = 0;
+  let updated = 0;
+  const errors = [];
+
+  for (let idx = 0; idx < records.length; idx++) {
+    const record = Object.assign({}, records[idx] || {});
+    const normUrl = normalizeUrl(record.link || "");
+    const nameKey =
+      record.company && record.role
+        ? `${String(record.company).trim().toLowerCase()}::${String(record.role).trim().toLowerCase()}`
+        : "";
+
+    let targetRow = Number(record.rowIndex) || 0;
+    if (!targetRow && normUrl && lookup.byUrl[normUrl]) {
+      targetRow = lookup.byUrl[normUrl];
+    }
+    if (!targetRow && nameKey && lookup.byName[nameKey]) {
+      targetRow = lookup.byName[nameKey];
+    }
+
+    const isUpdate = targetRow >= 4;
+    if (!isUpdate) {
+      targetRow =
+        lookup.emptyRows.length > 0
+          ? lookup.emptyRows.shift()
+          : lookup.nextAppendRow++;
+      if (targetRow > sheet.getMaxRows()) {
+        sheet.insertRowsAfter(
+          sheet.getMaxRows(),
+          targetRow - sheet.getMaxRows(),
+        );
+      }
+    }
+
+    sanitizeVisa(record);
+
+    // When updating an existing row in batch mode, preserve user's existing status, tailoring & pipeline dates unless explicitly forced
+    const preserveOnUpdate = new Set([
+      "status",
+      "cvVersion",
+      "coverLetter",
+      "appliedDate",
+      "oaDate",
+      "round1",
+      "round2",
+      "round3",
+      "nextAction",
+      "outcome",
+    ]);
+
+    const existingRowValues = isUpdate
+      ? sheet.getRange(targetRow, 1, 1, sheetColCount).getValues()[0]
+      : new Array(sheetColCount).fill("");
+
+    const mergedRow = existingRowValues.slice(2, sheetColCount); // Columns C (3) to AG (33) or AH (34)
+    const pendingCells = [];
+
+    for (const [key, colIdx] of Object.entries(COLS)) {
+      if (key === "tier" || key === "totalScore") continue;
+      if (colIdx > sheetColCount) continue;
+      if (record[key] === undefined || record[key] === null) continue;
+      if (isUpdate && preserveOnUpdate.has(key) && !record.forceStatus) {
+        const curVal = existingRowValues[colIdx - 1];
+        if (curVal !== "" && curVal !== null && curVal !== undefined) {
+          continue;
+        }
+      }
+      mergedRow[colIdx - 3] = record[key];
+      pendingCells.push({ key, colIdx, value: record[key] });
+    }
+
+    let rowError = null;
+    if (pendingCells.length > 0) {
+      try {
+        sheet
+          .getRange(targetRow, 3, 1, sheetColCount - 2)
+          .setValues([mergedRow]);
+      } catch (rowWriteErr) {
+        // Fallback to cell-by-cell to pinpoint exact failing column (e.g., data validation)
+        for (let c = 0; c < pendingCells.length; c++) {
+          const cell = pendingCells[c];
+          try {
+            sheet.getRange(targetRow, cell.colIdx).setValue(cell.value);
+          } catch (cellErr) {
+            rowError = `${record.company || ""} - ${record.role || ""} (${cell.key}): ${cellErr.message}`;
+            break;
+          }
+        }
+        if (!rowError) {
+          rowError = `${record.company || ""} - ${record.role || ""}: ${rowWriteErr.message}`;
+        }
+      }
+    }
+
+    if (rowError) {
+      errors.push(rowError);
+      continue;
+    }
+
+    ensureRowFormulas(sheet, targetRow);
+
+    if (normUrl) lookup.byUrl[normUrl] = targetRow;
+    if (nameKey) lookup.byName[nameKey] = targetRow;
+
+    if (isUpdate) {
+      updated++;
+    } else {
+      inserted++;
+    }
+  }
+
+  SpreadsheetApp.flush();
+  sortApplicationsSheet(sheet);
+
+  return { ok: true, inserted, updated, errors };
+}
+
+function handleBatchStatus(sheet, updates) {
+  if (!Array.isArray(updates) || updates.length === 0) {
+    return { ok: true, updated: 0, skipped: 0, errors: [] };
+  }
+
+  const lookup = buildRowLookupMaps(sheet);
+  let updated = 0;
+  let skipped = 0;
+  const errors = [];
+  const nowStr = new Date().toLocaleString("zh-TW", { hour12: false });
+
+  for (let i = 0; i < updates.length; i++) {
+    const item = updates[i] || {};
+    const normUrl = normalizeUrl(item.link || "");
+    const nameKey =
+      item.company && item.role
+        ? `${String(item.company).trim().toLowerCase()}::${String(item.role).trim().toLowerCase()}`
+        : "";
+
+    let targetRow = Number(item.rowIndex) || 0;
+    if (!targetRow && normUrl && lookup.byUrl[normUrl]) {
+      targetRow = lookup.byUrl[normUrl];
+    }
+    if (!targetRow && nameKey && lookup.byName[nameKey]) {
+      targetRow = lookup.byName[nameKey];
+    }
+
+    if (!targetRow || targetRow < 4) {
+      skipped++;
+      continue;
+    }
+
+    try {
+      if (item.status) {
+        sheet.getRange(targetRow, COLS.status).setValue(item.status);
+      }
+      if (item.appliedDate) {
+        const curDate = sheet.getRange(targetRow, COLS.appliedDate).getValue();
+        if (!curDate) {
+          sheet.getRange(targetRow, COLS.appliedDate).setValue(item.appliedDate);
+        }
+      }
+      sheet
+        .getRange(targetRow, COLS.lastSynced)
+        .setValue(item.lastSynced || nowStr);
+      updated++;
+    } catch (err) {
+      errors.push(
+        `${item.company || ""} - ${item.role || ""}: ${err.message}`,
+      );
+    }
+  }
+
+  SpreadsheetApp.flush();
+  if (updated > 0) {
+    sortApplicationsSheet(sheet);
+  }
+  return { ok: true, updated, skipped, errors };
+}
+
+function findMatchingRowIndex(sheet, query) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 4) return 0;
+
+  const explicitRow = Number(query.rowIndex) || 0;
+  if (explicitRow >= 4 && explicitRow <= lastRow) {
+    return explicitRow;
+  }
+
+  const targetUrl = normalizeUrl(query.link || query.url || "");
+  const targetCompany = normalizeMatchText(query.company || "");
+  const targetRole = normalizeMatchText(query.role || "");
+  const targetRolePrefix = targetRole.replace(/(?:\.{3}|…)+$/, "").trim();
+  const isTruncatedRole =
+    targetRole !== targetRolePrefix && targetRolePrefix.length >= 8;
+
+  const colCount = Math.min(sheet.getMaxColumns(), MAX_TRACKED_COLS);
+  const data = sheet.getRange(4, 1, lastRow - 3, colCount).getValues();
+
+  for (let i = 0; i < data.length; i++) {
+    const row = data[i];
+    const rowUrl = normalizeUrl(String(row[COLS.link - 1] || ""));
+    const rowCompany = normalizeMatchText(row[COLS.company - 1] || "");
+    const rowRole = normalizeMatchText(row[COLS.role - 1] || "");
+
+    const urlMatch = targetUrl && rowUrl && targetUrl === rowUrl;
+    const companyMatch = targetCompany && rowCompany === targetCompany;
+    const roleMatch =
+      targetRole &&
+      (rowRole === targetRole ||
+        (isTruncatedRole && rowRole.startsWith(targetRolePrefix)));
+    const nameMatch = companyMatch && roleMatch;
+
+    if (urlMatch || nameMatch) {
+      return i + 4;
+    }
+  }
+
+  return 0;
+}
+
+// Targeted partial update for post-submit 104 application sync:
+// Updates ONLY Status (C), CV version (Y, if passed), Applied date (Z, if blank or explicitly passed),
+// Cover Letter (AH, if passed), and Last synced (AG). Preserves scores (P-T), jdSummary (U),
+// notes (V), and later interview dates (AA-AE).
+function handleMarkApplied(sheet, payload) {
+  const targetRow = findMatchingRowIndex(sheet, {
+    rowIndex: payload.rowIndex,
+    link: payload.link || payload.url || "",
+    company: payload.company || "",
+    role: payload.role || "",
+  });
+
+  if (!targetRow || targetRow < 4) {
+    return { ok: false, notFound: true };
+  }
+
+  const nextStatus = String(payload.status || "Applied").trim() || "Applied";
+  const nextCvVersion =
+    payload.cvVersion !== undefined && payload.cvVersion !== null
+      ? String(payload.cvVersion).trim()
+      : "";
+  const incomingAppliedDate =
+    payload.appliedDate !== undefined && payload.appliedDate !== null
+      ? String(payload.appliedDate).trim()
+      : "";
+  const incomingCoverLetter =
+    payload.coverLetter !== undefined && payload.coverLetter !== null
+      ? String(payload.coverLetter).trim()
+      : "";
+  const nextLastSynced =
+    String(payload.lastSynced || "").trim() ||
+    new Date().toLocaleString("zh-TW", { hour12: false });
+
+  try {
+    sheet.getRange(targetRow, COLS.status).setValue(nextStatus);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `寫入欄位 status (第 ${targetRow} 列) 失敗: ${err.message}`,
+    };
+  }
+
+  if (nextCvVersion) {
+    sheet.getRange(targetRow, COLS.cvVersion).setValue(nextCvVersion);
+  }
+
+  const curAppliedDate = sheet.getRange(targetRow, COLS.appliedDate).getValue();
+  const hasExistingAppliedDate = String(curAppliedDate || "").trim() !== "";
+  let appliedDateWritten = false;
+  if (incomingAppliedDate) {
+    sheet.getRange(targetRow, COLS.appliedDate).setValue(incomingAppliedDate);
+    appliedDateWritten = true;
+  } else if (!hasExistingAppliedDate) {
+    const tz = Session.getScriptTimeZone() || "Asia/Taipei";
+    sheet
+      .getRange(targetRow, COLS.appliedDate)
+      .setValue(Utilities.formatDate(new Date(), tz, "yyyy-MM-dd"));
+    appliedDateWritten = true;
+  }
+
+  if (incomingCoverLetter) {
+    ensureCoverLetterColumn(sheet);
+    sheet.getRange(targetRow, COLS.coverLetter).setValue(incomingCoverLetter);
+  }
+
+  sheet.getRange(targetRow, COLS.lastSynced).setValue(nextLastSynced);
+
+  SpreadsheetApp.flush();
+  const finalRow = sortApplicationsSheet(sheet, targetRow);
+
+  const colCount = Math.min(sheet.getMaxColumns(), MAX_TRACKED_COLS);
+  const updatedRow = sheet.getRange(finalRow, 1, 1, colCount).getValues()[0];
+  const record = { rowIndex: finalRow };
+  for (const [key, colIdx] of Object.entries(COLS)) {
+    record[key] = colIdx <= colCount ? updatedRow[colIdx - 1] : "";
+  }
+
+  return {
+    ok: true,
+    action: "markApplied",
+    found: true,
+    rowIndex: finalRow,
+    tier: record.tier,
+    totalScore: record.totalScore,
+    appliedDateWritten,
+    record,
+  };
+}
+
+// WRITE / UPDATE: Insert into first empty row, update existing rowIndex, or handle batch actions
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+
+    const rawBody =
+      e && e.postData && e.postData.contents ? e.postData.contents : "{}";
+    const payload = JSON.parse(rawBody);
+    if (payload.token !== SECRET_TOKEN) {
+      return jsonResponse({ ok: false, error: "Unauthorized" });
+    }
+
+    const sheet =
+      SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+    if (!sheet) {
+      return jsonResponse({
+        ok: false,
+        error: `找不到工作表 "${SHEET_NAME}"`,
+      });
+    }
+
+    if (payload.action === "batchUpsert") {
+      return jsonResponse(handleBatchUpsert(sheet, payload.records));
+    }
+
+    if (payload.action === "batchStatus") {
+      return jsonResponse(handleBatchStatus(sheet, payload.updates));
+    }
+
+    if (payload.action === "markApplied") {
+      return jsonResponse(handleMarkApplied(sheet, payload));
+    }
+
+    const record = payload.record || {};
+    let targetRow = Number(record.rowIndex) || 0;
+
+    // Find first empty row (checking Company column E) from row 4 onward
+    if (!targetRow) {
+      const scanEnd = Math.max(sheet.getLastRow(), 4);
+      const companies = sheet
+        .getRange(4, COLS.company, scanEnd - 3, 1)
+        .getValues();
+      for (let i = 0; i < companies.length; i++) {
+        if (!String(companies[i][0]).trim()) {
+          targetRow = i + 4;
+          break;
+        }
+      }
+      if (!targetRow) targetRow = scanEnd + 1;
+    }
+
+    if (targetRow > sheet.getMaxRows()) {
+      sheet.insertRowsAfter(sheet.getMaxRows(), targetRow - sheet.getMaxRows());
+    }
+
+    if (record.coverLetter !== undefined && record.coverLetter !== null) {
+      ensureCoverLetterColumn(sheet);
+    }
+
+    sanitizeVisa(record);
+
+    // Write only provided fields; never overwrite Tier (A) or Total Score (B) formulas
+    for (const [key, colIdx] of Object.entries(COLS)) {
+      if (key === "tier" || key === "totalScore") continue;
+      if (record[key] !== undefined && record[key] !== null) {
+        try {
+          sheet.getRange(targetRow, colIdx).setValue(record[key]);
+        } catch (cellErr) {
+          return jsonResponse({
+            ok: false,
+            error: `寫入欄位 ${key} (第 ${targetRow} 列第 ${colIdx} 欄, 值="${String(record[key]).slice(0, 60)}") 失敗: ${cellErr.message}`,
+          });
+        }
+      }
+    }
+
+    // Ensure Total Score (B) and Tier (A) formulas exist on targetRow without overwriting custom formulas
+    ensureRowFormulas(sheet, targetRow);
+
+    SpreadsheetApp.flush(); // Force formula recalculation before sorting
+
+    const finalRow = sortApplicationsSheet(sheet, targetRow);
+
+    return jsonResponse({
+      ok: true,
+      rowIndex: finalRow,
+      tier: sheet.getRange(finalRow, COLS.tier).getValue(),
+      totalScore: sheet.getRange(finalRow, COLS.totalScore).getValue(),
+    });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message || String(err) });
+  } finally {
+    try {
+      lock.releaseLock();
+    } catch (_) {}
+  }
+}
+
+function setupSkillGapSchema() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_NAME);
+
+  if (sheet.getRange("L3").getValue() !== "基本條件匹配") {
+    sheet.insertColumnsAfter(11, 4);
+    sheet
+      .getRange("L3:O3")
+      .setValues([
+        ["基本條件匹配", "加分條件匹配", "核心短板", "履歷調整重點"],
+      ]);
+
+    const formulas = [];
+    for (let i = 4; i <= 102; i++) {
+      formulas.push([`=SUM(P${i}:T${i})`]);
+    }
+    sheet.getRange("B4:B102").setFormulas(formulas);
+  }
+
+  let gapSheet = ss.getSheetByName("Skill Gap 統計");
+  if (!gapSheet) {
+    gapSheet = ss.insertSheet("Skill Gap 統計");
+    gapSheet
+      .getRange("A1:F1")
+      .setValues([
+        [
+          "目標關鍵技能",
+          "紅燈出現次數",
+          "JD 總提及次數",
+          "目前燈號",
+          "補強方式",
+          "可證明性與行動計畫",
+        ],
+      ]);
+
+    const keywords = [
+      "Kubernetes",
+      "GCP",
+      "AWS",
+      "Kafka",
+      "Redis",
+      "Celery",
+      "dbt",
+      "Spark",
+      "Terraform",
+      "System Design",
+    ];
+    const data = keywords.map((kw) => [kw]);
+    gapSheet.getRange(2, 1, keywords.length, 1).setValues(data);
+
+    const formulas = [];
+    for (let i = 2; i <= keywords.length + 1; i++) {
+      formulas.push([
+        `=COUNTIF('${SHEET_NAME}'!N:N, "*"&A${i}&"*")`,
+        `=COUNTIF('${SHEET_NAME}'!U:U, "*"&A${i}&"*")`,
+      ]);
+    }
+    gapSheet.getRange(2, 2, keywords.length, 2).setFormulas(formulas);
+
+    const rule = SpreadsheetApp.newDataValidation()
+      .requireValueInList(["🔴 紅燈", "🟡 黃燈", "🟢 綠燈"], true)
+      .build();
+    gapSheet.getRange(2, 4, keywords.length, 1).setDataValidation(rule);
+  }
+}
+
+function updateScoringFormulas() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_NAME);
+
+  const tierFormulas = [];
+  const scoreFormulas = [];
+
+  for (let i = 4; i <= 102; i++) {
+    // Column B: 加權總分 (滿分 32)
+    scoreFormulas.push([
+      `=IF(COUNTA(P${i}:S${i})<4, "", P${i}*2 + Q${i}*2 + R${i} + S${i} + N(T${i}))`,
+    ]);
+
+    // Column A: Tier (含 Hard Veto 與 Cap)
+    // 若想把海外未確認簽證也鎖定在 Tier B，可在第二層 OR 加入 I${i}="Need verification"
+    tierFormulas.push([
+      `=IF(B${i}="", "", IF(OR(P${i}<=1, Q${i}<=1, B${i}<16), "Tier C", IF(OR(P${i}=2, Q${i}=2), "Tier B", IF(B${i}>=27, "Tier S", IF(B${i}>=22, "Tier A", "Tier B")))))`,
+    ]);
+  }
+
+  sheet.getRange("B4:B102").setFormulas(scoreFormulas);
+  sheet.getRange("A4:A102").setFormulas(tierFormulas);
+  SpreadsheetApp.flush();
+}
+
+// ==========================================
+// 方案 A：BYO-LLM 批次重算 (自訂選單 + 彈窗)
+// ==========================================
+
+function updateStatusValidation() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_NAME);
+  if (!sheet) {
+    SpreadsheetApp.getUi().alert(`找不到工作表 "${SHEET_NAME}"`);
+    return;
+  }
+  const statuses = [
+    "Wishlist",
+    "Applied",
+    "OA/Take-home",
+    "1st Round",
+    "2nd Round",
+    "Final Round",
+    "Offer",
+    "Rejected",
+    "Ghosted",
+    "Closed",
+  ];
+  const rule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(statuses, true)
+    .setAllowInvalid(false)
+    .build();
+  const maxRow = Math.max(sheet.getMaxRows(), 102);
+  sheet.getRange(4, COLS.status, maxRow - 3, 1).setDataValidation(rule);
+  ss.toast("✅ 已更新狀態欄位下拉選單（已加入 Closed）！", "Job Tracker");
+}
+
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu("Job Tracker")
+    .addItem("🔃 立即依 Tier / 總分排序", "sortApplicationsMenu")
+    .addItem("🏷️ 更新狀態下拉選單 (加入 Closed)", "updateStatusValidation")
+    .addSeparator()
+    .addItem("📤 匯出批次重算 Prompt", "showBatchExportDialog")
+    .addItem("📥 貼回批次重算 JSON", "showBatchImportDialog")
+    .addToUi();
+}
+
+function buildBatchRescorePrompt() {
+  const sheet =
+    SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 4) return "";
+
+  const data = sheet.getRange(4, 1, lastRow - 3, 22).getValues();
+  const jobs = [];
+
+  for (let i = 0; i < data.length; i++) {
+    const row = data[i];
+    const company = String(row[COLS.company - 1] || "").trim();
+    if (!company) continue;
+
+    jobs.push({
+      rowIndex: i + 4,
+      company: company,
+      role: String(row[COLS.role - 1] || "").trim(),
+      location: String(row[COLS.location - 1] || "").trim(),
+      workMode: String(row[COLS.workMode - 1] || "").trim(),
+      visa: String(row[COLS.visa - 1] || "").trim(),
+      comp: String(row[COLS.comp - 1] || "").trim(),
+      techStack: String(row[COLS.techStack - 1] || "").trim(),
+      jdSummary: String(row[COLS.jdSummary - 1] || "")
+        .trim()
+        .slice(0, 300),
+      notes: String(row[COLS.notes - 1] || "")
+        .trim()
+        .slice(0, 300),
+    });
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  const candidateSummary = (
+    props.getProperty("CANDIDATE_SUMMARY") ||
+    "a mid-to-senior software/data engineer"
+  ).trim();
+  const compRubric = (
+    props.getProperty("COMP_RUBRIC") ||
+    "Stretch band=5, Target band=4, Market mid-band=3, Below target=2, Below floor=1 (Hard Veto)."
+  ).trim();
+  const commuteAnchor = (
+    props.getProperty("COMMUTE_ANCHOR") || "your home location"
+  ).trim();
+
+  return `You are a technical career advisor re-scoring a batch of tracked jobs for ${candidateSummary}.
+
+Updated Rubric (Score 1-5 each; Comp & Tech are weighted 2x in final score, and <=1 triggers Hard Veto to Tier C):
+- scoreComp (購買力, 2x):
+  ${compRubric}
+- scoreTech (技術與發展, 2x):
+  Modern data/AI/RAG/cloud/Airflow/API ownership=5, standard prod ETL/BI=3, legacy/ops-heavy=2, wrong career track (PM/Marketing/Sales), pure legacy maintenance, OR disguised non-eng roles (e.g., IT support, ISO/compliance paperwork, no-code/low-code "AI" with no real coding stack)=1 (Hard Veto).
+- scoreLoc (純物理通勤與簽證):
+  Pure physical commute from ${commuteAnchor} or visa feasibility ONLY (do NOT factor WFH/Hybrid here):
+  Within 20 min commute (or local/easy visa)=5, 20-35 min=3, >35 min or hard visa=1.
+- scoreCult (純工程文化與團隊體質):
+  Engineering culture, code review, tech debt, cross-team friction, growth & industry outlook ONLY (do NOT factor PTO/WFH/office hardware here):
+  Strong modern eng culture & growth=5, standard/neutral=3, toxic/heavy bureaucracy/red flags=1.
+- qolMod (生活品質與制度紅利, -2 to +2):
+  +1 for PTO better than 台灣勞基法 (>=12-15d Day-1 PTO),
+  +1 for Hybrid/Remote flexibility,
+  -1 for old office/poor hardware,
+  -1 for strict punch-in/high-stress OT or excessive non-eng chores.
+
+Instructions:
+Re-evaluate every job below strictly against the updated rubric.
+Output ONLY a single valid \`\`\`json code block containing a JSON array of objects with exact keys:
+[
+  { "rowIndex": 4, "scoreComp": 3, "scoreTech": 3, "scoreLoc": 5, "scoreCult": 3, "qolMod": 1 }
+]
+
+Jobs Data (${jobs.length} rows):
+${JSON.stringify(jobs, null, 2)}`;
+}
+
+function showBatchExportDialog() {
+  const promptText = buildBatchRescorePrompt();
+  if (!promptText) {
+    SpreadsheetApp.getUi().alert("目前沒有可匯出的職缺資料。");
+    return;
+  }
+
+  const html = HtmlService.createHtmlOutput(
+    `<!DOCTYPE html>
+    <html>
+      <body style="font-family:sans-serif;padding:10px;margin:0;">
+        <p style="margin:0 0 8px;font-size:13px;color:#334155;">點擊下方按鈕複製完整 Prompt，貼到 ChatGPT 或 Gemini Web 即可一次重算所有分數：</p>
+        <button id="copyBtn" style="width:100%;padding:9px;margin-bottom:8px;background:#1E3A8A;color:#fff;border:none;border-radius:6px;font-weight:600;cursor:pointer;">
+          📋 複製批次重算 Prompt
+        </button>
+        <textarea id="promptArea" style="width:100%;height:320px;box-sizing:border-box;font-family:monospace;font-size:11px;padding:6px;"></textarea>
+        <script>
+          const text = ${JSON.stringify(promptText)};
+          document.getElementById("promptArea").value = text;
+          document.getElementById("copyBtn").onclick = async () => {
+            await navigator.clipboard.writeText(text);
+            const btn = document.getElementById("copyBtn");
+            btn.textContent = "✅ 已複製！請貼到 ChatGPT / Gemini Web";
+            btn.style.background = "#059669";
+          };
+        </script>
+      </body>
+    </html>`,
+  )
+    .setWidth(560)
+    .setHeight(430);
+
+  SpreadsheetApp.getUi().showModalDialog(html, "📤 匯出批次重算 Prompt");
+}
+
+function showBatchImportDialog() {
+  const html = HtmlService.createHtmlOutput(
+    `<!DOCTYPE html>
+    <html>
+      <body style="font-family:sans-serif;padding:10px;margin:0;">
+        <p style="margin:0 0 8px;font-size:13px;color:#334155;">貼上 LLM 回傳的 JSON 陣列（可直接貼整段回覆，只會更新 P–T 欄分數）：</p>
+        <textarea id="jsonArea" placeholder='[ { "rowIndex": 4, "scoreComp": 3, ... } ]' style="width:100%;height:300px;box-sizing:border-box;font-family:monospace;font-size:11px;padding:6px;"></textarea>
+        <button id="applyBtn" style="width:100%;padding:9px;margin-top:8px;background:#059669;color:#fff;border:none;border-radius:6px;font-weight:600;cursor:pointer;">
+          ⚡ 批次寫回 Google Sheet
+        </button>
+        <div id="status" style="margin-top:8px;font-size:12px;color:#334155;"></div>
+        <script>
+          document.getElementById("applyBtn").onclick = () => {
+            const btn = document.getElementById("applyBtn");
+            const status = document.getElementById("status");
+            const raw = document.getElementById("jsonArea").value;
+            btn.disabled = true;
+            btn.textContent = "⏳ 寫入中...";
+            status.textContent = "";
+
+            google.script.run
+              .withSuccessHandler((msg) => {
+                btn.disabled = false;
+                btn.textContent = "⚡ 批次寫回 Google Sheet";
+                status.style.color = "#059669";
+                status.textContent = msg;
+              })
+              .withFailureHandler((err) => {
+                btn.disabled = false;
+                btn.textContent = "⚡ 批次寫回 Google Sheet";
+                status.style.color = "#dc2626";
+                status.textContent = "錯誤：" + err.message;
+              })
+              .applyBatchRescore(raw);
+          };
+        </script>
+      </body>
+    </html>`,
+  )
+    .setWidth(560)
+    .setHeight(430);
+
+  SpreadsheetApp.getUi().showModalDialog(html, "📥 貼回批次重算 JSON");
+}
+
+function applyBatchRescore(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) throw new Error("請先貼上 JSON 內容。");
+
+  // 抓取最後一個 ```json ... ``` 區塊，或直接擷取 [ ... ]
+  const fenced = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+  let candidate =
+    fenced.length > 0 ? fenced[fenced.length - 1][1].trim() : trimmed;
+
+  if (!candidate.startsWith("[")) {
+    const start = candidate.indexOf("[");
+    const end = candidate.lastIndexOf("]");
+    if (start !== -1 && end !== -1 && end > start) {
+      candidate = candidate.slice(start, end + 1);
+    }
+  }
+
+  let items;
+  try {
+    items = JSON.parse(candidate);
+  } catch (err) {
+    throw new Error("JSON 解析失敗：" + err.message);
+  }
+
+  if (!Array.isArray(items)) {
+    throw new Error("格式錯誤：回傳內容必須是 JSON 陣列 ([ ... ])。");
+  }
+
+  const sheet =
+    SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  let updatedCount = 0;
+
+  items.forEach((item) => {
+    const rowIdx = Number(item.rowIndex);
+    if (!rowIdx || rowIdx < 4) return;
+
+    const values = [
+      [
+        Number(item.scoreComp),
+        Number(item.scoreTech),
+        Number(item.scoreLoc),
+        Number(item.scoreCult),
+        Number(item.qolMod),
+      ],
+    ];
+
+    // 只寫入 P(16) 到 T(20) 欄，完全不影響狀態、面試紀錄與評語
+    sheet.getRange(rowIdx, COLS.scoreComp, 1, 5).setValues(values);
+    updatedCount++;
+  });
+
+  SpreadsheetApp.flush();
+  sortApplicationsSheet(sheet);
+  return `✅ 成功更新 ${updatedCount} 筆職缺分數，總分、Tier 與排序已自動更新！`;
+}

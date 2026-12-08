@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "job-tracker": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "/path/to/Job-Application-Tracker/mcp",
+        "python",
+        "server.py"
+      ]
+    }
+  }
+}

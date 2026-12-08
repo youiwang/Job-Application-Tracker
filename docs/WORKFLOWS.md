@@ -1,0 +1,201 @@
+# End-to-End Workflows & Prompt Playbook
+
+This guide covers the complete **5-stage job-search pipeline** and every way you can execute each stage using **MCP (Antigravity / Claude / Cursor)**, the **Chrome Extension** (`📋 Manual` / `🤖 MCP` / `✨ API` modes), or **Google Sheets**.
+
+```text
+[1. Find Jobs]  ──▶  [2. Fit Check & Score]  ──▶  [3. Tailor CV & Cover Letter]  ──▶  [4. Apply (HITL)]  ──▶  [5. Log & Maintain]
+  MCP find_jobs         MCP score_unscored          MCP tailor_for_job (1 or N)         104 ?apply-form        Auto post-submit Applied
+  104 ☆ 儲存            Ext JobStore Batch          evidence_bank + voice.md            CV badge + ✨ Fill      JobStore Applied/Closed
+  Single URL            Ext Manual / Gemini API     Writes Col Y + Col AH               Manual 確認送出         Sheet Auto-Sort
+```
+
+---
+
+## Quick Decision Matrix (Pick Your Path)
+
+| Stage | 🤖 MCP Path (Recommended — Zero Copy-Paste) | 🧩 Chrome Extension Path (`Manual` / `MCP` / `API`) | 📊 Google Sheets Menu |
+| :--- | :--- | :--- | :--- |
+| **1. Find Jobs** | Run `find_jobs` or `discover_and_score_jobs` across 104, Greenhouse, Workday, Google, Yourator, Cake (auto-deduped against Sheet) | Browse job boards normally; star 104 jobs with `☆ 儲存` and collect in `JobStore?status=notApply` | Paste links manually |
+| **2. Fit Check & Tier Scoring** | **Single:** `evaluate_job_url`<br>**Batch:** `score_unscored_jobs` or `discover_and_score_jobs` (writes via `batch_upsert_jobs`) | **Single:** `+ Track Job` → `📋 Manual` (copy/paste prompt), `🤖 MCP` (queue unscored), or `✨ API` (Gemini)<br>**Batch:** 104 `JobStore` → `⚡ Batch Sync` (chunked Manual) or `🤖 MCP Sync` (queue unscored) | `Job Tracker` → `📤 匯出批次重算 Prompt` + `📥 貼回批次重算 JSON` (rescore existing rows after rubric changes) |
+| **3. Tailor Resume & Cover Letter** | **Evidence Prep:** `interview_resume_evidence` → `save_confirmed_evidence`<br>**Single:** `tailor_for_job` → approve → `save_tailoring_draft` + `record_tailoring_result`<br>**Batch:** Filter Sheet `Wishlist` Tier S/A with empty `coverLetter` → review table → batch `record_tailoring_result` | Edit `cvVersion` (Col `Y`) / `coverLetter` (Col `AH`) in Sheet directly, or click `🔄 重讀` inside the 104 apply modal after MCP saves | View/edit Col `Y` (`履歷版本`) and Col `AH` (`Cover Letter`) |
+| **4. Apply (HITL)** | Click returned `https://www.104.com.tw/job/<id>?apply-form` links (or use `drafts/*.md` for non-104 boards) | **104 Modal:** Check amber `📄 Sheet 指定履歷` badge → switch `選擇履歷` → click `✨ 填入客製自薦信` → verify `X/2000` counter → manually click `確認送出` | Open link from Col `W` |
+| **5. Log Result & Maintain** | `batch_update_status` or `save_job` | **Auto:** 104 post-submit `markApplied` syncs `Status` (`C`), `CV version` (`Y`), `Applied date` (`Z`), and final `Cover Letter` (`AH`) (with 10s 1-click fallback)<br>**Batch:** `JobStore?status=apply` (`✅ Sync Applied`) & `status=off` (`🧹 Sync Closed`)<br>**Closed single 104 page:** Red `🚫 一鍵標記 Closed` button | `🔃 立即依 Tier / 總分排序` & `Skill Gap 統計` tab |
+
+---
+
+## Stage 1 — Find Jobs
+
+### Method A: Multi-Source Discovery via MCP
+Uses presets, watchlists, and title/company exclusions defined in `shared/search.json`.
+
+- **Tool / Prompt:** `find_jobs` or `discover_and_score_jobs(preset="...", max_score=10)`
+- **Supported sources:** 104, Greenhouse, Workday (e.g., TrendAI), Google Careers, Yourator, Cake.
+- Automatically deduplicates against your existing Google Sheet rows so you only see new openings.
+
+### Method B: Browsing + 104 Saved Jobs (`JobStore`)
+- While browsing 104, click 104's native `☆ 儲存` on interesting listings.
+- Visit `https://pda.104.com.tw/work/JobStore?status=notApply` (or click **⚡ 前往 104 儲存工作** in the extension popup) to see inline badges (`🆕 未建檔`, `🤖 待 MCP 評分`, or `✓ Tier A (25分)`) next to every saved job.
+- On Google Careers, TrendAI (Workday), Greenhouse, or LinkedIn, open any job page and use the floating `+ Track Job` button.
+
+---
+
+## Stage 2 — Fit Check & Batch Tier Scoring
+
+All scoring paths use the exact same rubric (`shared/rubric.md`), candidate profile (`shared/profile.md`), and weighted formula (`total = comp*2 + tech*2 + loc + cult + qolMod`, max 32; Hard Veto/Cap rules applied automatically in Sheet columns `A` & `B`).
+
+### Path 2A: Batch Score via MCP (Zero Copy-Paste — Recommended)
+1. **Queue jobs** in one of two ways:
+   - In 104 `JobStore?status=notApply`, switch the extension to **`🤖 MCP`** mode, select `🆕 僅未在 Sheet`, click **🤖 同步 N 筆待評分職缺至 Sheet** (writes unscored `Wishlist` rows shown with a purple `🤖 待 MCP 評分` badge).
+   - Or on a single job page, open `+ Track Job` in **`🤖 MCP`** mode and click **🤖 存入待評分佇列**.
+2. **Score in Antigravity / Claude:** Ask your AI client to run `score_unscored_jobs` (see prompt cookbook below).
+   - MCP reads all unscored `Wishlist` rows (`list_jobs(unscored_only=True)`), fetches full JDs in parallel (`fetch_job_postings_batch`, including 104 competitor `apply_analysis`), scores every role against your rubric, and writes results back via `batch_upsert_jobs` (auto-sorted by Tier & score).
+
+### Path 2B: Batch Score via Extension (`JobStore` Manual Mode)
+Best when you want to use ChatGPT / Gemini Web without MCP:
+1. Open `https://pda.104.com.tw/work/JobStore?status=notApply` in **`📋 Manual`** mode.
+2. Click **⚡ Batch Sync** → select `🆕 僅未在 Sheet` → pick chunk size (`5`, `8` default, or `10`). If paginated, click **📜 載入全部** first.
+3. Click **📥 抓取 JD 並切分為 N 組 Prompt** (fetches 104 JDs in the background).
+4. For each chunk: **📋 複製 Prompt** → paste into ChatGPT / Gemini Web → copy the JSON array reply → click **📋 貼上剪貼簿並解析** → preview Tier & score → **💾 Upsert** (per chunk or **一次 Upsert 全部**).
+
+### Path 2C: Single-Job Scoring
+- **MCP:** Paste any job URL into Antigravity / Claude and run `evaluate_job_url` (fetches JD, scores, saves to Sheet in one turn).
+- **Extension `📋 Manual`:** Click `+ Track Job` → expand **🤖 深度分析 (點擊即複製 Prompt)** → paste into ChatGPT / Gemini Web → copy reply → **📋 貼上並解析** → **💾 儲存至 Google Sheet**.
+- **Extension `✨ API`:** Click `+ Track Job` → **✨ 用 Gemini API 快速自動分析並預填** → review → **💾 儲存至 Google Sheet**.
+
+### Path 2D: Batch Rescore Existing Sheet Rows (After Updating Rubric / Profile)
+1. Open your Google Sheet → menu **Job Tracker → 📤 匯出批次重算 Prompt**.
+2. Paste into ChatGPT / Gemini Web and copy the returned JSON array.
+3. Run **Job Tracker → 📥 貼回批次重算 JSON** — updates only score columns (`P`–`T`) without touching status, notes, `cvVersion`, `coverLetter`, or interview dates, then auto-sorts.
+
+---
+
+## Stage 3 — Tailor Resume & Cover Letter (Single & Batch via MCP)
+
+> **Prerequisites (one-time setup):**
+> - Create `shared/cover_letter_voice.md` from `shared/cover_letter_voice.example.md` with 1–2 real messages you wrote so drafts match your natural tone.
+> - Optional but strongly recommended: build `shared/evidence_bank.md` via `interview_resume_evidence` so every bullet and claim is grounded in verified metrics and ownership boundaries.
+> - Make sure your MCP client's `job-tracker` entry points to `<repo>/mcp/server.py` (with Upgrade A tools loaded: `get_tailoring_context`, `save_confirmed_evidence`, `save_tailoring_draft`, `record_tailoring_result`) and that `apps-script/code.gs` is deployed as a **New version** (34 columns including Col `AH: Cover Letter`).
+
+### Step 3.0 (Optional, Reusable): Sync Master Resume or Build Your Evidence Bank
+- **Sync from LaTeX / Markdown / Plain-Text Resume:** Paste your updated resume and run `sync_resume_to_profile` (calls `get_candidate_docs` → `sync_candidate_profile`). MCP updates `shared/profile.md`, `shared/evidence_bank.md` (`merge` or `replace`), and optionally `shared/cover_letter_voice.md`, then automatically mirrors `shared/{config.json, profile.md, rubric.md}` into `extension/shared/`.
+- **Evidence Interview:** Run the `interview_resume_evidence` MCP prompt to capture concrete project facts, baselines, trade-offs, and ownership boundaries. Confirmed answers are appended to `shared/evidence_bank.md` via `save_confirmed_evidence` and reused across all future tailoring sessions.
+
+### Path 3A: Single-Job Tailoring (`tailor_for_job`)
+1. Give Antigravity / Claude a job URL, 104 job ID, or company/role query.
+2. MCP calls `get_tailoring_context(...)` (loads Sheet row, live JD, 104 competitor `apply_analysis`, `profile.md`, `evidence_bank.md`, and `cover_letter_voice.md`).
+3. Review the two outputs before anything is saved:
+   - **(A) Targeted Resume Patch** (3–5 grounded edits mapped to JD must-haves & competitor gaps).
+   - **(B) De-AI Cover Letter** (~180–300 Traditional Chinese chars for 104, or ~120–180 words English; zero AI clichés or 4-byte emojis).
+   - **Recommended `cvVersion`** — Tip: include your exact built-in 104 resume name (e.g., `Data Engineer` or `Data Engineer (v2026-12)` so the 104 modal badge matches your dropdown 1-to-1).
+4. Once you approve, MCP calls:
+   - `save_tailoring_draft(...)` → writes a local archival pack to `drafts/<YYYYMMDD>_<company>_<role>.md` (gitignored).
+   - `record_tailoring_result(...)` → writes **only** `cvVersion` (Col `Y`), `coverLetter` (Col `AH`), optional appended note (Col `V`), and `lastSynced` without touching scores, status, or dates, and returns a clickable `https://www.104.com.tw/job/<id>?apply-form` link for 104 roles.
+
+### Path 3B: Batch Cover-Letter & CV-Version Generation via MCP
+When you have multiple scored Tier S / Tier A `Wishlist` jobs ready to apply to, you can batch-generate cover letters in a single MCP conversation:
+
+1. Ask your MCP client to list all `Wishlist` jobs with `tier` in `Tier S` / `Tier A` and empty `coverLetter` (`list_jobs(include_details=True)`).
+2. Let MCP call `get_tailoring_context` for the top batch (e.g., 3–6 jobs at a time so review stays sharp).
+3. Review all proposed `(Job, Recommended 104 Resume, Cover Letter Draft)` entries in one table and tweak any phrasing.
+4. Reply **Approve** → MCP calls `save_tailoring_draft` + `record_tailoring_result` for each approved job and outputs a clickable checklist of `https://www.104.com.tw/job/<id>?apply-form` links.
+
+---
+
+## Stage 4 — Apply (Human-in-the-Loop)
+
+### 104 Apply-Modal HITL Autofill (Built-in Resumes + Tailored Cover Letters)
+
+On 104, `選擇履歷` selects from your pre-created 104 resumes (e.g., `Data Engineer`, `Data Analyst`), and `自我推薦信` only saves 3 static templates (`自訂推薦信1/2/3`). The extension bridges your Sheet directly into the modal:
+
+1. **Open the apply modal** via either path:
+   - Click a `?apply-form` (or `?apply=form`) link returned by MCP, **or**
+   - Open any `104.com.tw/job/<id>` page and click 104's orange **`應徵`** button.
+2. **Check the Resume Reminder Badge:**
+   - If `cvVersion` exists in Google Sheets, an amber **`📄 Sheet 指定履歷：<cvVersion>`** badge appears right underneath 104's `選擇履歷` dropdown row so you immediately catch wrong defaults (e.g., switching `Data Analyst` → `Data Engineer`).
+3. **Autofill the Cover Letter:**
+   - Leave 104's `自我推薦信` dropdown on `系統預設`.
+   - Click **`✨ 填入客製自薦信`** in the Job Tracker helper bar right above the textarea.
+   - The extension uses a Vue/React-safe setter (`HTMLTextAreaElement.prototype.value` + bubbling `input`/`change` events), so 104's `X/2000` counter updates immediately.
+   - If your draft exceeds 2,000 characters, the helper bar warns you **before and upon fill** instead of silently clipping.
+   - If you just saved a draft via MCP while the 104 tab was already open, click **`🔄 重讀`** inside the helper bar (no page refresh needed).
+   - If no draft exists yet, the bar shows a subtle `尚無 MCP 自薦信草稿` state (plus `+ Track Job` if the listing isn't tracked yet).
+4. **Strict HITL Submission:**
+   - The extension **never** clicks `確認送出` automatically and **never** touches the `儲存此次修改` / `新增自我推薦信` checkboxes.
+   - Review your selected resume and cover letter, then manually click **`確認送出`**.
+
+### Non-104 Boards (Greenhouse / Workday / LinkedIn / Google Careers)
+- Open the generated Markdown pack in `drafts/<YYYYMMDD>_<company>_<role>.md` for your resume edit checklist and copy-ready cover letter / application answers.
+- After submitting, update status to `Applied` via the `+ Track Job` drawer (auto-fills `appliedDate` if blank) or via MCP `save_job` / `batch_update_status`.
+
+---
+
+## Stage 5 — Log Result & Maintain Pipeline
+
+### Automatic Post-Submit `Applied` Sync (104)
+- **Passive snapshot on `確認送出` click:** A passive capture-phase listener immediately snapshots the canonical 104 URL (`https://www.104.com.tw/job/{job_id}`), the selected resume label from `選擇履歷` (falling back to the existing Sheet `cvVersion` only if unreadable), today's local-timezone `appliedDate` (`YYYY-MM-DD`), and the current `自我推薦信` textarea text (preserving last-second manual edits).
+- **10-second submission confirmation & deduplication:** After `確認送出`, the extension watches the DOM for up to 10 seconds and triggers sync only when the apply modal closes/unmounts without a visible validation/error toast **and** either a 104 success confirmation dialog/banner (`應徵成功` / `已完成應徵` / `投遞完成`) appears or the primary `應徵` button updates to `已應徵` / disabled state. Duplicate writes are suppressed per job URL within the session.
+- **Targeted Sheet update (`action: "markApplied"`):** `background.js` sends a single `MARK_JOB_APPLIED` → `action: "markApplied"` request to Apps Script, which matches the row by normalized URL or company+role and updates **only** `Status` (`C` → `Applied`), `CV version` (`Y`, if passed), `Applied date` (`Z`, if blank or explicitly passed), `Cover Letter` (`AH`, if passed), and `Last synced` (`AG`), then runs auto-sort — preserving scores (`P`–`T`), `jdSummary` (`U`), `notes` (`V`), and later interview dates (`AA`–`AE`).
+- **Instant confirmation:** On success, the on-page badge updates immediately to **`✓ 已同步 Applied (<cvVersion>)`** (before settling to `✓ Tier ... · Applied`), any open drawer refreshes, and a toast confirms the synced row.
+- **10-second fallback safety net:** If 10 seconds pass and DOM detection is inconclusive (e.g., 104 changed a class name), a non-blocking toast appears with a 1-click **`✓ 標記已投遞 (Applied)`** button preloaded with the captured snapshot (`cvVersion`, `appliedDate`, `coverLetter`).
+- **Untracked job (`notFound: true`):** If the job row does not exist in Google Sheets yet, a toast offers **`+ Track Job (Applied)`**, opening the drawer pre-populated with `status: "Applied"`, `appliedDate`, `cvVersion`, and `coverLetter`.
+- **Safe DevTools verification:** On any 104 job page, switch DevTools Console to the **`Job Tracker Sync`** context and call `window.__jobTrackerSnapshot104Modal()` or `window.__jobTrackerTestAppliedSync({ link, cvVersion, dryRun: true })` to verify snapshot/Sheet sync on a test row without submitting on 104.
+
+### Periodic Batch Hygiene (`JobStore` & Closed Detection)
+- **Sync past 104 applications:** Open `https://pda.104.com.tw/work/JobStore?status=apply` → click **✅ Sync Applied** to batch-update `Wishlist` rows you already applied to.
+- **Sync closed 104 listings:**
+  - Batch: Open `https://pda.104.com.tw/work/JobStore?status=off` → click **🧹 Sync Closed**.
+  - Single page: Visiting any closed tracked 104 job page shows a red **🚫 職缺已關閉 — 一鍵標記 Closed** button.
+- **Auto-sorting:** Every write automatically sorts active rows by `Tier (S → A → B → C)` and `Total Score` descending, sinking `Closed` / `Rejected` / `Ghosted` rows to the bottom.
+
+---
+
+## Copy-Paste MCP Prompt Cookbook
+
+Use these directly in Antigravity, Claude Desktop, Claude Code, or Cursor with the `job-tracker` MCP server enabled:
+
+### 0. Sync Master Resume (LaTeX / Markdown / Plain Text) to Single Source of Truth
+```text
+請用 job-tracker MCP 的 sync_resume_to_profile 流程，依照下面這份最新履歷同步更新我的 shared/profile.md、shared/evidence_bank.md（保留我的目標薪資與通勤條件，必要時同步更新 cover_letter_voice.md 的數據），並自動鏡像同步到 extension/shared/：
+
+<貼上完整 LaTeX / Markdown / 純文字履歷>
+```
+
+### 1. Discover & Score New Jobs (End-to-End)
+```text
+請用 job-tracker MCP 執行 discover_and_score_jobs（或先呼叫 get_search_config 看我的 preset），抓取最新且尚未在 Sheet 中的職缺，依 rubric 評分後批次寫回 Google Sheet，最後列出 Tier S 與 Tier A 摘要。
+```
+
+### 2. Batch Score Unscored Queue (From Extension `🤖 MCP` Mode)
+```text
+請用 job-tracker MCP 幫我評分 Google Sheet 中所有尚未評分 (unscored) 的 Wishlist 職缺：呼叫 list_jobs(unscored_only=True) 與 fetch_job_postings_batch 抓取完整 JD，依我的 profile 與 rubric 評分並用 batch_upsert_jobs 批次寫回，最後整理 Tier S / A 清單。
+```
+
+### 3. Evaluate a Single Job URL
+```text
+請用 job-tracker MCP 評估並更新這個職缺：<貼上職缺 URL>
+```
+
+### 4. Build Confirmed Evidence Bank (One-Time / Periodic Interview)
+```text
+請用 job-tracker MCP 的 interview_resume_evidence 流程訪談我，聚焦在「資料管線優化 / AI 系統架構與量化指標」，每次問 2–3 個具體問題，等我確認事實與數據後再用 save_confirmed_evidence 存入 shared/evidence_bank.md。
+```
+
+### 5. Single-Job Tailoring (Resume Edits + De-AI Cover Letter)
+```text
+請用 job-tracker MCP 幫我針對這個職缺做客製化履歷調整與去 AI 味自薦信（先讓我審核，確認後再寫入 drafts 與 Sheet）：<貼上 104 URL / 職缺 ID / 公司名稱>
+```
+
+### 6. Batch Cover-Letter & 104 Resume Selection (Tier S & A Wishlist)
+```text
+請用 job-tracker MCP 呼叫 list_jobs(include_details=True)，篩選出目前 status 為 Wishlist、Tier S 或 Tier A、且 coverLetter 為空的 104 職缺（先取前 5 筆）。
+逐一呼叫 get_tailoring_context（搭配 profile.md、evidence_bank.md、cover_letter_voice.md），幫我一次產出：
+1. 每筆建議選擇的 104 內建履歷名稱（例如 Data Engineer 或 Data Analyst）作為 cv_version
+2. 每筆 180–300 字去 AI 味繁體中文自薦信草稿（符合 104 規格、無 emoji、無制式套話）
+
+先整理成表格讓我一次審核與微調；等我確認後，再逐一呼叫 save_tailoring_draft 與 record_tailoring_result 寫回 Sheet，最後列出所有可直接點擊的 ?apply-form 連結。
+```
+
+### 7. Batch Status Update via MCP
+```text
+請用 job-tracker MCP 的 batch_update_status，將以下職缺狀態更新為 Rejected / Closed：<列出公司與職稱或連結>
+```

@@ -1,0 +1,969 @@
+"""Job Application Tracker MCP Server (MCP SDK v2 over stdio).
+
+Works with Antigravity, Claude Desktop, Claude Code, Cursor, and any MCP client.
+Never prints to stdout (reserved for MCP JSON-RPC framing).
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from datetime import datetime
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from config_loader import (
+    load_candidate_profile,
+    load_config,
+    load_cover_letter_voice,
+    load_evidence_bank,
+    load_scoring_rubric,
+    load_search_config,
+    load_tailoring_candidate_context,
+)
+from gas_client import AppsScriptClient
+from job_fetcher import (
+    compute_score_and_tier,
+    fetch_job_posting as fetch_job_posting_from_web,
+    fetch_job_postings_batch as fetch_job_postings_batch_from_web,
+)
+from job_finder import SUPPORTED_SOURCES, find_jobs_across_sources
+from tailoring import (
+    build_104_apply_url,
+    extract_tracked_job_fields,
+    match_tracked_jobs,
+    parse_job_url_or_104_id,
+    save_confirmed_evidence_entry,
+    save_tailoring_draft_file,
+    sync_candidate_profile_files,
+)
+
+mcp = MCPServer(
+    "job-application-tracker",
+    instructions=(
+        "Automates job discovery, fit-checking, and logging in Google Sheets via Apps Script. "
+        "To discover new untracked jobs across 104, Greenhouse, Workday, Google Careers, Yourator, and Cake, "
+        "call get_search_config and find_jobs (which deduplicates against Google Sheets by default). "
+        "Before scoring any job, call get_candidate_profile and get_scoring_rubric so scores match the exact rubric. "
+        "Fetch full JDs with fetch_job_posting (or fetch_job_postings_batch for up to 15 URLs at once), "
+        "and write results back via save_job or batch_upsert_jobs. "
+        "To score jobs queued from the Chrome extension's MCP Mode, call list_jobs(unscored_only=True, include_details=True). "
+        "For resume & cover letter tailoring, call get_tailoring_context, persist confirmed interview facts via "
+        "save_confirmed_evidence, save approved packs via save_tailoring_draft, and log cvVersion via record_tailoring_result. "
+        "When the user supplies an updated resume (LaTeX, Markdown, or plain text), call get_candidate_docs first "
+        "to preserve existing preferences, then call sync_candidate_profile to update shared/profile.md, "
+        "shared/evidence_bank.md, and optional shared/cover_letter_voice.md and auto-mirror to extension/shared/."
+    ),
+)
+
+VALID_STATUSES = {
+    "Wishlist",
+    "Applied",
+    "OA/Take-home",
+    "1st Round",
+    "2nd Round",
+    "Final Round",
+    "Offer",
+    "Rejected",
+    "Ghosted",
+    "Closed",
+}
+
+VALID_WORK_MODES = {"Onsite", "Hybrid", "Remote"}
+
+VALID_VISA_OPTIONS = {
+    "Local (TW)",
+    "Visa Sponsored + Reloc",
+    "Visa Sponsored Only",
+    "No Sponsorship",
+    "Unclear",
+}
+
+
+def _now_tw_str() -> str:
+    return datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+
+
+def _get_client() -> AppsScriptClient:
+    return AppsScriptClient(load_config())
+
+
+def _is_unscored(job: dict[str, Any]) -> bool:
+    total = job.get("totalScore")
+    tier = str(job.get("tier") or "").strip()
+    return (total is None or str(total).strip() == "") and not tier
+
+
+def _sanitize_record(rec: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in rec.items() if v is not None}
+
+    if "status" in out and out["status"] not in VALID_STATUSES:
+        raise ValueError(f"Invalid status '{out['status']}'. Must be one of: {sorted(VALID_STATUSES)}")
+
+    if "workMode" in out and out["workMode"] not in VALID_WORK_MODES:
+        raise ValueError(f"Invalid workMode '{out['workMode']}'. Must be one of: {sorted(VALID_WORK_MODES)}")
+
+    if "visa" in out and out["visa"] not in VALID_VISA_OPTIONS:
+        region = out.get("region", "TW")
+        out["visa"] = "Local (TW)" if region == "TW" else "Unclear"
+
+    for score_key in ("scoreComp", "scoreTech", "scoreLoc", "scoreCult"):
+        if score_key in out and out[score_key] != "":
+            val = int(out[score_key])
+            if not 1 <= val <= 5:
+                raise ValueError(f"{score_key} must be an integer between 1 and 5 (got {val})")
+            out[score_key] = val
+
+    if "qolMod" in out and out["qolMod"] != "":
+        qol = int(out["qolMod"])
+        if not -2 <= qol <= 2:
+            raise ValueError(f"qolMod must be an integer between -2 and 2 (got {qol})")
+        out["qolMod"] = qol
+
+    if not out.get("lastSynced"):
+        out["lastSynced"] = _now_tw_str()
+
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Resources (for clients that support MCP Resources)
+# ---------------------------------------------------------------------------
+
+@mcp.resource("tracker://profile")
+def resource_candidate_profile() -> str:
+    """Candidate background, experience, and preferences used to score jobs."""
+    return load_candidate_profile()
+
+
+@mcp.resource("tracker://rubric")
+def resource_scoring_rubric() -> str:
+    """Job Application Tracker weighted scoring rubric, Tier rules, and output schema."""
+    return load_scoring_rubric()
+
+
+@mcp.resource("tracker://search")
+def resource_search_config() -> str:
+    """Reusable job search presets, target boards, and exclusion filters from shared/search.json."""
+    return json.dumps(load_search_config(), ensure_ascii=False, indent=2)
+
+
+@mcp.resource("tracker://cover-letter-voice")
+def resource_cover_letter_voice() -> str:
+    """Candidate cover letter voice samples and de-AI anti-cliché writing guide from shared/cover_letter_voice.md."""
+    return load_cover_letter_voice()
+
+
+@mcp.resource("tracker://evidence-bank")
+def resource_evidence_bank() -> str:
+    """Confirmed project facts, metrics, and trade-offs log from shared/evidence_bank.md."""
+    return load_evidence_bank()
+
+
+# ---------------------------------------------------------------------------
+# Tools (universal across Antigravity, Claude Desktop/Code, Cursor, etc.)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def get_candidate_profile() -> str:
+    """Return the candidate profile used for evaluating and scoring job postings."""
+    return load_candidate_profile()
+
+
+@mcp.tool()
+def get_candidate_docs() -> dict[str, Any]:
+    """Return all local candidate docs (profile.md, evidence_bank.md, cover_letter_voice.md) without calling Sheets.
+
+    Call this before sync_candidate_profile so existing preferences (target roles, salary floor, commute anchor,
+    anti-cliché voice rules, and previously confirmed evidence) are preserved when syncing an updated resume.
+    """
+    return load_tailoring_candidate_context()
+
+
+@mcp.tool()
+def sync_candidate_profile(
+    profile_md: str | None = None,
+    evidence_entries: list[dict[str, Any]] | None = None,
+    evidence_mode: str = "merge",
+    cover_letter_voice_md: str | None = None,
+    sync_extension: bool = True,
+) -> dict[str, Any]:
+    """Update single-source candidate files in shared/ from a parsed resume (LaTeX/Markdown/plain text) and mirror to extension/shared/.
+
+    Parameters:
+    - profile_md: Full updated Markdown for shared/profile.md (keep concise & anonymized, preserving Target Roles / Floor / Commute).
+    - evidence_entries: Optional list of confirmed evidence dicts with keys: project (str), fact (str), metrics (str, optional), tags (list[str], optional).
+    - evidence_mode: 'merge' (default: deduplicate & append while auto-removing template '(Example)' entries) or 'replace' (rebuild entries cleanly below header).
+    - cover_letter_voice_md: Optional full updated Markdown for shared/cover_letter_voice.md (omit to leave untouched; never mirrored to extension/shared/).
+    - sync_extension: When True (default), mirrors shared/{config.json, profile.md, rubric.md} -> extension/shared/ (equivalent to running shared/sync.py).
+    """
+    return sync_candidate_profile_files(
+        profile_md=profile_md,
+        evidence_entries=evidence_entries,
+        evidence_mode=evidence_mode,
+        cover_letter_voice_md=cover_letter_voice_md,
+        sync_extension=sync_extension,
+    )
+
+
+@mcp.tool()
+def get_scoring_rubric() -> str:
+    """Return the exact scoring rubric, weighted Tier formula, and required JSON field format."""
+    return load_scoring_rubric()
+
+
+@mcp.tool()
+def get_search_config() -> dict[str, Any]:
+    """Return the reusable job search presets, target company boards, and exclusion filters from shared/search.json."""
+    return load_search_config()
+
+
+def _resolve_search_params(
+    preset: str = "",
+    keywords: list[str] | None = None,
+    sources: list[str] | None = None,
+    location: str = "",
+    area_104: str = "",
+    sort_by: str = "",
+    max_results_per_source: int | None = None,
+    pages_per_keyword: int | None = None,
+    greenhouse_boards: list[str] | None = None,
+    exclude_title_keywords: list[str] | None = None,
+    exclude_companies: list[str] | None = None,
+) -> dict[str, Any]:
+    cfg = load_search_config()
+    presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
+    default_name = str(cfg.get("default_preset") or "")
+
+    preset_name = preset.strip()
+    if preset_name:
+        if preset_name not in presets:
+            available = ", ".join(sorted(presets.keys())) or "(none)"
+            raise ValueError(f"Unknown search preset '{preset_name}'. Available presets: {available}")
+        selected_preset = presets[preset_name]
+    elif default_name and default_name in presets:
+        preset_name = default_name
+        selected_preset = presets[default_name]
+    else:
+        selected_preset = {}
+
+    if not isinstance(selected_preset, dict):
+        selected_preset = {}
+
+    eff_keywords = keywords if keywords is not None else list(selected_preset.get("keywords") or [])
+    eff_sources = sources if sources is not None else list(selected_preset.get("sources") or SUPPORTED_SOURCES)
+    eff_location = location.strip() if location.strip() else str(selected_preset.get("location") or "")
+    eff_area_104 = area_104.strip() if area_104.strip() else str(selected_preset.get("area_104") or "")
+    eff_sort_by = sort_by.strip().lower() if sort_by.strip() else str(selected_preset.get("sort_by") or "date")
+    eff_max = max_results_per_source if max_results_per_source is not None else int(selected_preset.get("max_results_per_source") or 15)
+    eff_pages = pages_per_keyword if pages_per_keyword is not None else int(selected_preset.get("pages_per_keyword") or 1)
+    eff_gh_boards = greenhouse_boards if greenhouse_boards is not None else selected_preset.get("greenhouse_boards")
+    eff_wd_boards = selected_preset.get("workday_boards")
+    eff_google_locs = selected_preset.get("google_careers_locations")
+    eff_cake_locs = selected_preset.get("cake_locations")
+
+    merged_ex_titles = list(
+        dict.fromkeys(
+            [
+                *(cfg.get("exclude_title_keywords") or []),
+                *(selected_preset.get("exclude_title_keywords") or []),
+                *(exclude_title_keywords or []),
+            ]
+        )
+    )
+    merged_ex_companies = list(
+        dict.fromkeys(
+            [
+                *(cfg.get("exclude_companies") or []),
+                *(selected_preset.get("exclude_companies") or []),
+                *(exclude_companies or []),
+            ]
+        )
+    )
+
+    return {
+        "preset_used": preset_name,
+        "keywords": eff_keywords,
+        "sources": eff_sources,
+        "location": eff_location,
+        "area_104": eff_area_104,
+        "sort_by": eff_sort_by,
+        "max_results_per_source": eff_max,
+        "pages_per_keyword": eff_pages,
+        "greenhouse_boards": eff_gh_boards,
+        "workday_boards": eff_wd_boards,
+        "google_careers_locations": eff_google_locs,
+        "cake_locations": eff_cake_locs,
+        "exclude_title_keywords": merged_ex_titles,
+        "exclude_companies": merged_ex_companies,
+    }
+
+
+@mcp.tool()
+async def find_jobs(
+    preset: str = "",
+    keywords: list[str] | None = None,
+    sources: list[str] | None = None,
+    location: str = "",
+    area_104: str = "",
+    sort_by: str = "",
+    max_results_per_source: int | None = None,
+    pages_per_keyword: int | None = None,
+    greenhouse_boards: list[str] | None = None,
+    exclude_title_keywords: list[str] | None = None,
+    exclude_companies: list[str] | None = None,
+    exclude_tracked: bool = True,
+) -> dict[str, Any]:
+    """Search for job openings across 104, Greenhouse, Workday, Google Careers, Yourator, and Cake.
+
+    Uses reusable presets from shared/search.json by default (or a named `preset`) and lets any
+    parameter be overridden at runtime. Automatically deduplicates across keywords/sources and
+    against jobs already tracked in Google Sheets when `exclude_tracked=True`.
+    """
+    params = _resolve_search_params(
+        preset=preset,
+        keywords=keywords,
+        sources=sources,
+        location=location,
+        area_104=area_104,
+        sort_by=sort_by,
+        max_results_per_source=max_results_per_source,
+        pages_per_keyword=pages_per_keyword,
+        greenhouse_boards=greenhouse_boards,
+        exclude_title_keywords=exclude_title_keywords,
+        exclude_companies=exclude_companies,
+    )
+
+    tracked_jobs: list[dict[str, Any]] = []
+    sheet_warning = ""
+    try:
+        client = _get_client()
+        sheet_res = await client.list_jobs(include_details=False)
+        if sheet_res.get("ok"):
+            tracked_jobs = sheet_res.get("jobs") or []
+        else:
+            sheet_warning = f"Could not load tracked jobs for deduplication: {sheet_res.get('error') or 'unknown error'}"
+    except Exception as exc:
+        sheet_warning = f"Skipped Google Sheet deduplication ({type(exc).__name__}: {exc})"
+
+    result = await find_jobs_across_sources(
+        keywords=params["keywords"],
+        sources=params["sources"],
+        location=params["location"],
+        area_104=params["area_104"],
+        sort_by=params["sort_by"],
+        pages_per_keyword=params["pages_per_keyword"],
+        max_results_per_source=params["max_results_per_source"],
+        greenhouse_boards=params["greenhouse_boards"],
+        workday_boards=params["workday_boards"],
+        google_careers_locations=params["google_careers_locations"],
+        cake_locations=params["cake_locations"],
+        exclude_title_keywords=params["exclude_title_keywords"],
+        exclude_companies=params["exclude_companies"],
+        tracked_jobs=tracked_jobs,
+        exclude_tracked=exclude_tracked,
+    )
+    result["presetUsed"] = params["preset_used"]
+    if sheet_warning:
+        result["sheetDedupWarning"] = sheet_warning
+    return result
+
+
+@mcp.tool()
+def compute_score_preview(
+    score_comp: int,
+    score_tech: int,
+    score_loc: int,
+    score_cult: int,
+    qol_mod: int = 0,
+) -> dict[str, Any]:
+    """Compute the exact weighted total score (max 32) and Tier (S/A/B/C) matching the Google Sheet formula."""
+    for name, val in (
+        ("score_comp", score_comp),
+        ("score_tech", score_tech),
+        ("score_loc", score_loc),
+        ("score_cult", score_cult),
+    ):
+        if not 1 <= val <= 5:
+            raise ValueError(f"{name} must be between 1 and 5")
+    if not -2 <= qol_mod <= 2:
+        raise ValueError("qol_mod must be between -2 and 2")
+    return compute_score_and_tier(score_comp, score_tech, score_loc, score_cult, qol_mod)
+
+
+@mcp.tool()
+async def fetch_job_posting(url: str, include_analysis: bool = True) -> dict[str, Any]:
+    """Fetch a job posting from 104, Greenhouse (e.g. Appier), Workday (e.g. Trend Micro), Google Careers, Yourator, Cake, or a general job URL.
+
+    Also accepts a bare 104 job ID (e.g. '7abc1'). Returns clean metadata + JD text ready for scoring.
+    For 104 postings, set include_analysis=True (default) to also attach compact competitor intelligence in `apply_analysis`.
+    """
+    return await fetch_job_posting_from_web(url, include_analysis=include_analysis)
+
+
+@mcp.tool()
+async def fetch_job_postings_batch(urls: list[str], include_analysis: bool = True) -> dict[str, Any]:
+    """Fetch up to 15 job postings in one call using the shared bounded-concurrency HTTP session.
+
+    Accepts full URLs or bare 104 job IDs. Reuses warmed 104 cookies/TLS connections through an internal
+    Semaphore(3) to avoid rate limits and MCP tool-call queueing timeouts during multi-job Fit Checks.
+    """
+    return await fetch_job_postings_batch_from_web(urls, include_analysis=include_analysis)
+
+
+@mcp.tool()
+async def list_jobs(
+    status: str = "",
+    tier: str = "",
+    company: str = "",
+    unscored_only: bool = False,
+    include_details: bool = False,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """List tracked jobs from the Google Sheet with optional filtering.
+
+    Set unscored_only=True to find jobs queued from the Chrome extension's MCP Mode that still need AI scoring.
+    Set include_details=True to include location, workMode, comp, techStack, jdSummary, notes, and scores.
+    """
+    client = _get_client()
+    need_details = include_details or unscored_only
+    res = await client.list_jobs(include_details=need_details)
+    if not res.get("ok"):
+        return res
+
+    jobs: list[dict[str, Any]] = res.get("jobs", [])
+    status_q = status.strip().lower()
+    tier_q = tier.strip().lower()
+    company_q = company.strip().lower()
+
+    filtered = []
+    for j in jobs:
+        if unscored_only and not _is_unscored(j):
+            continue
+        if status_q and str(j.get("status") or "").strip().lower() != status_q:
+            continue
+        if tier_q and str(j.get("tier") or "").strip().lower() != tier_q:
+            continue
+        if company_q and company_q not in str(j.get("company") or "").lower():
+            continue
+        filtered.append(j)
+
+    total_matched = len(filtered)
+    if limit > 0:
+        filtered = filtered[:limit]
+
+    return {
+        "ok": True,
+        "totalInSheet": len(jobs),
+        "totalMatched": total_matched,
+        "returned": len(filtered),
+        "jobs": filtered,
+    }
+
+
+@mcp.tool()
+async def lookup_job(url: str = "", company: str = "", role: str = "") -> dict[str, Any]:
+    """Look up a single tracked job in Google Sheets by normalized URL or company + role.
+
+    Returns the full 34-column record (including optional AH Cover Letter) if found.
+    """
+    if not url and not (company and role):
+        return {"ok": False, "error": "Provide either url, or both company and role."}
+    client = _get_client()
+    return await client.lookup_job(url=url, company=company, role=role)
+
+
+@mcp.tool()
+async def save_job(
+    company: str,
+    role: str,
+    link: str,
+    status: str = "Wishlist",
+    region: str = "TW",
+    visa: str = "Local (TW)",
+    source: str = "104",
+    location: str = "",
+    work_mode: str = "Onsite",
+    comp: str = "",
+    tech_stack: str = "",
+    must_have_match: str = "",
+    nice_to_have_match: str = "",
+    red_flags: str = "",
+    cv_action: str = "",
+    score_comp: int | None = None,
+    score_tech: int | None = None,
+    score_loc: int | None = None,
+    score_cult: int | None = None,
+    qol_mod: int | None = None,
+    jd_summary: str = "",
+    notes: str = "",
+    row_index: int | None = None,
+    cv_version: str | None = None,
+    applied_date: str | None = None,
+    cover_letter: str | None = None,
+) -> dict[str, Any]:
+    """Insert or update a single job in Google Sheets and auto-sort by Tier & Total Score.
+
+    If row_index is omitted, checks for an existing row by normalized URL or company+role before inserting.
+    Omit score_* fields to save an unscored Wishlist job.
+    """
+    client = _get_client()
+
+    resolved_row = row_index
+    if not resolved_row:
+        existing = await client.lookup_job(url=link, company=company, role=role)
+        if existing.get("ok") and existing.get("found"):
+            resolved_row = existing["record"].get("rowIndex")
+
+    record: dict[str, Any] = {
+        "rowIndex": resolved_row,
+        "status": status,
+        "region": region,
+        "visa": visa,
+        "source": source,
+        "link": link.split("?")[0].rstrip("/") if link else "",
+        "company": company,
+        "role": role,
+        "location": location,
+        "workMode": work_mode,
+        "comp": comp,
+        "techStack": tech_stack,
+        "mustHaveMatch": must_have_match,
+        "niceToHaveMatch": nice_to_have_match,
+        "redFlags": red_flags,
+        "cvAction": cv_action,
+        "scoreComp": score_comp,
+        "scoreTech": score_tech,
+        "scoreLoc": score_loc,
+        "scoreCult": score_cult,
+        "qolMod": qol_mod,
+        "jdSummary": jd_summary,
+        "notes": notes,
+        "cvVersion": cv_version,
+        "appliedDate": applied_date,
+        "coverLetter": cover_letter,
+    }
+
+    clean_record = _sanitize_record(record)
+    return await client.save_job(clean_record)
+
+
+@mcp.tool()
+async def batch_upsert_jobs(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Batch insert/update multiple job records in Google Sheets and auto-sort.
+
+    Preserves existing status and interview date columns on updates unless `forceStatus: true` is set.
+    Each record uses camelCase keys matching the rubric: company, role, link, region, visa, source,
+    location, workMode, comp, techStack, mustHaveMatch, niceToHaveMatch, redFlags, cvAction,
+    scoreComp, scoreTech, scoreLoc, scoreCult, qolMod, jdSummary, notes (plus optional rowIndex, status).
+    """
+    if not records:
+        return {"ok": True, "inserted": 0, "updated": 0, "errors": []}
+
+    sanitized = [_sanitize_record(r) for r in records]
+    client = _get_client()
+    return await client.batch_upsert_jobs(sanitized)
+
+
+@mcp.tool()
+async def batch_update_status(updates: list[dict[str, Any]]) -> dict[str, Any]:
+    """Batch update status (e.g. 'Applied', 'Closed', 'Rejected', 'Ghosted') for existing jobs.
+
+    Each item should contain `status` (required) and at least one locator (`rowIndex`, `link`, or `company`+`role`),
+    plus optional `appliedDate` (YYYY-MM-DD, only written when currently blank).
+    """
+    if not updates:
+        return {"ok": True, "updated": 0, "skipped": 0, "errors": []}
+
+    cleaned_updates = []
+    for item in updates:
+        status = item.get("status")
+        if status and status not in VALID_STATUSES:
+            raise ValueError(f"Invalid status '{status}'. Must be one of: {sorted(VALID_STATUSES)}")
+        entry = dict(item)
+        if not entry.get("lastSynced"):
+            entry["lastSynced"] = _now_tw_str()
+        cleaned_updates.append(entry)
+
+    client = _get_client()
+    return await client.batch_update_status(cleaned_updates)
+
+
+@mcp.tool()
+async def get_tailoring_context(job_url_or_query: str, refresh_jd: bool = False) -> dict[str, Any]:
+    """Return a compact tailoring bundle for one job: Sheet fields, candidate docs, and optional live JD + apply_analysis.
+
+    Looks up the tracked job in Google Sheets by canonical URL, 104 job ID, or company/role query.
+    Fetches live JD (with 104 apply_analysis) only when `refresh_jd=True` or when `jdSummary` is empty.
+    """
+    query = (job_url_or_query or "").strip()
+    if not query:
+        return {"ok": False, "error": "Provide a job URL, 104 job ID, or company/role query."}
+
+    is_url, candidate_url = parse_job_url_or_104_id(query)
+    client = _get_client()
+
+    matched_record: dict[str, Any] | None = None
+    other_matches: list[dict[str, Any]] = []
+
+    if is_url:
+        lookup_res = await client.lookup_job(url=candidate_url)
+        if not lookup_res.get("ok"):
+            return lookup_res
+        if lookup_res.get("found") and isinstance(lookup_res.get("record"), dict):
+            matched_record = lookup_res["record"]
+
+    if matched_record is None:
+        list_res = await client.list_jobs(include_details=True)
+        if not list_res.get("ok"):
+            return list_res
+        matches = match_tracked_jobs(list_res.get("jobs") or [], query)
+        if matches:
+            best = matches[0]
+            full_res = await client.lookup_job(
+                url=str(best.get("link") or ""),
+                company=str(best.get("company") or ""),
+                role=str(best.get("role") or ""),
+            )
+            if full_res.get("ok") and full_res.get("found") and isinstance(full_res.get("record"), dict):
+                matched_record = full_res["record"]
+            else:
+                matched_record = best
+
+            if len(matches) > 1:
+                other_matches = [
+                    {
+                        "rowIndex": m.get("rowIndex"),
+                        "company": str(m.get("company") or "").strip(),
+                        "role": str(m.get("role") or "").strip(),
+                        "status": str(m.get("status") or "").strip(),
+                        "tier": str(m.get("tier") or "").strip(),
+                        "link": str(m.get("link") or "").strip(),
+                    }
+                    for m in matches[1:6]
+                ]
+
+    if matched_record is None and not is_url:
+        return {
+            "ok": False,
+            "foundInSheet": False,
+            "error": f"No tracked job matched '{query}' in Google Sheets.",
+        }
+
+    job_bundle = extract_tracked_job_fields(matched_record if matched_record is not None else {"link": candidate_url})
+    candidate_context = load_tailoring_candidate_context()
+
+    target_link = job_bundle["link"] or (candidate_url if is_url else "")
+    should_fetch_live = bool(target_link) and (refresh_jd or not job_bundle["jdSummary"])
+
+    live_jd: dict[str, Any] | None = None
+    if should_fetch_live:
+        try:
+            fetched = await fetch_job_posting_from_web(target_link, include_analysis=True)
+            live_jd = fetched
+            if matched_record is None and fetched.get("ok") and not fetched.get("closed"):
+                if not job_bundle["company"] and fetched.get("company"):
+                    job_bundle["company"] = str(fetched["company"]).strip()
+                if not job_bundle["role"] and fetched.get("role"):
+                    job_bundle["role"] = str(fetched["role"]).strip()
+                if fetched.get("link"):
+                    job_bundle["link"] = str(fetched["link"]).strip()
+        except Exception as exc:
+            live_jd = {
+                "ok": False,
+                "link": target_link,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "foundInSheet": matched_record is not None,
+        "job": job_bundle,
+        "candidateContext": candidate_context,
+        "liveJdFetched": should_fetch_live,
+    }
+    if should_fetch_live:
+        result["liveJd"] = live_jd
+    if other_matches:
+        result["otherMatches"] = other_matches
+    return result
+
+
+@mcp.tool()
+def save_confirmed_evidence(
+    project: str,
+    fact: str,
+    metrics: str = "",
+    tags: list[str] | None = None,
+) -> dict[str, Any]:
+    """Append a timestamped, deduplicated confirmed fact to shared/evidence_bank.md (creating it if absent)."""
+    return save_confirmed_evidence_entry(
+        project=project,
+        fact=fact,
+        metrics=metrics,
+        tags=tags,
+    )
+
+
+@mcp.tool()
+def save_tailoring_draft(
+    company: str,
+    role: str,
+    cv_version: str,
+    resume_edits_md: str,
+    cover_letter_text: str,
+    job_url: str = "",
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Save an approved resume patch + cover letter pack to drafts/<YYYYMMDD>_<company>_<role>.md.
+
+    Never overwrites an existing draft silently; appends _v2, _v3, ... unless overwrite=True.
+    """
+    return save_tailoring_draft_file(
+        company=company,
+        role=role,
+        cv_version=cv_version,
+        resume_edits_md=resume_edits_md,
+        cover_letter_text=cover_letter_text,
+        job_url=job_url,
+        overwrite=overwrite,
+    )
+
+
+@mcp.tool()
+async def record_tailoring_result(
+    job_url: str,
+    cv_version: str,
+    cover_letter_text: str = "",
+    note_append: str = "",
+) -> dict[str, Any]:
+    """Record tailored CV version (col Y), Cover Letter (col AH), and optional note line (col V) for an existing Sheet row.
+
+    Strictly updates only cvVersion, optional coverLetter, optional appended notes, and lastSynced — never
+    modifies status, scores, or interview dates. Returns a ready-to-click `apply_url` for 104 listings.
+    """
+    raw_url = (job_url or "").strip()
+    clean_cv_version = (cv_version or "").strip()
+    clean_cover_letter = (cover_letter_text or "").strip()
+    clean_note = (note_append or "").strip()
+
+    if not raw_url:
+        raise ValueError("job_url must be a non-empty string.")
+    if not clean_cv_version:
+        raise ValueError("cv_version must be a non-empty string.")
+
+    is_url, candidate_url = parse_job_url_or_104_id(raw_url)
+    lookup_url = candidate_url if is_url else raw_url
+
+    client = _get_client()
+    existing = await client.lookup_job(url=lookup_url)
+    if not existing.get("ok"):
+        return existing
+    if not existing.get("found") or not isinstance(existing.get("record"), dict) or not existing["record"].get("rowIndex"):
+        return {
+            "ok": False,
+            "found": False,
+            "error": f"Tracked job not found in Google Sheets for URL: {raw_url}",
+        }
+
+    record = existing["record"]
+    row_index = record["rowIndex"]
+    existing_notes = str(record.get("notes") or "").strip()
+
+    patch_record: dict[str, Any] = {
+        "rowIndex": row_index,
+        "cvVersion": clean_cv_version,
+        "lastSynced": _now_tw_str(),
+    }
+    updated_fields = ["cvVersion"]
+    if clean_cover_letter:
+        patch_record["coverLetter"] = clean_cover_letter
+        updated_fields.append("coverLetter")
+    if clean_note:
+        patch_record["notes"] = f"{existing_notes}\n{clean_note}" if existing_notes else clean_note
+        updated_fields.append("notes")
+    updated_fields.append("lastSynced")
+
+    save_res = await client.save_job(patch_record)
+    if not save_res.get("ok"):
+        return save_res
+
+    apply_url = build_104_apply_url(raw_url) or build_104_apply_url(str(record.get("link") or ""))
+    result: dict[str, Any] = {
+        "ok": True,
+        "rowIndex": save_res.get("rowIndex", row_index),
+        "company": str(record.get("company") or "").strip(),
+        "role": str(record.get("role") or "").strip(),
+        "cvVersion": clean_cv_version,
+        "coverLetterUpdated": bool(clean_cover_letter),
+        "notesUpdated": bool(clean_note),
+        "updatedFields": updated_fields,
+    }
+    if apply_url:
+        result["apply_url"] = apply_url
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Prompts (pre-wired workflows for MCP clients that support prompts)
+# ---------------------------------------------------------------------------
+
+@mcp.prompt()
+def evaluate_job_url(url: str) -> str:
+    """Evaluate a job posting URL against the candidate profile & rubric and save it to Google Sheets."""
+    return (
+        f"Please evaluate this job posting and save it to my Job Application Tracker:\n"
+        f"URL: {url}\n\n"
+        f"Steps:\n"
+        f"1. Call `get_candidate_profile` and `get_scoring_rubric`.\n"
+        f"2. Call `fetch_job_posting(url)` and `lookup_job(url)` to see if it's already tracked.\n"
+        f"3. Give me a candid Traditional Chinese breakdown (hidden red flags, salary estimate, interview leverage). "
+        f"When `apply_analysis` is present and available, factor applicant competition (count/range, seniority/education mix) "
+        f"and top competitor skills into `redFlags`, `cvAction`, and `notes`.\n"
+        f"4. Call `save_job` with all rubric fields filled (preserving existing `status` if already tracked)."
+    )
+
+
+@mcp.prompt()
+def score_unscored_jobs(limit: int = 10) -> str:
+    """Score unscored Wishlist jobs queued from the Chrome extension and batch-upsert them to Google Sheets."""
+    return (
+        f"Please score up to {limit} unscored jobs in my Job Application Tracker:\n\n"
+        f"Steps:\n"
+        f"1. Call `get_candidate_profile` and `get_scoring_rubric`.\n"
+        f"2. Call `list_jobs(unscored_only=True, include_details=True, limit={limit})`.\n"
+        f"3. For unscored jobs missing the full JD (or 104/Greenhouse URLs), "
+        f"call `fetch_job_postings_batch(links)` (or `fetch_job_posting(link)` for single URLs) to get full JDs.\n"
+        f"4. Score every job independently against the rubric (no score drift). "
+        f"When `apply_analysis` is available on 104 postings, factor applicant competition and top competitor skills into `redFlags`, `cvAction`, and `notes`.\n"
+        f"5. Call `batch_upsert_jobs` with all scored records, then give me a concise summary table sorted by Tier & Total Score."
+    )
+
+
+@mcp.prompt()
+def discover_and_score_jobs(preset: str = "", max_score: int = 10) -> str:
+    """End-to-end Find Jobs -> Fit Check -> Log Result workflow across configured job boards."""
+    preset_arg = f'preset="{preset}", ' if preset else ""
+    return (
+        f"Run the automated Find Jobs -> Fit Check -> Log Result workflow for my job search:\n\n"
+        f"Steps:\n"
+        f"1. Call `get_candidate_profile`, `get_scoring_rubric`, and `get_search_config`.\n"
+        f"2. Call `find_jobs({preset_arg}exclude_tracked=True)` to discover fresh, untracked openings across the configured sources.\n"
+        f"3. Triage the returned job list against my profile and pick up to {max_score} most promising candidates "
+        f"(skip obvious non-fits, junior-floor roles, or wrong career tracks).\n"
+        f"4. Call `fetch_job_postings_batch(links)` for the shortlisted jobs to fetch full JDs and 104 `apply_analysis` in one call (skip closed/failed rows).\n"
+        f"5. Score every shortlisted job independently against the exact rubric (verify Tier/total with `compute_score_preview` if needed). "
+        f"When `apply_analysis` is available on 104 postings, factor applicant competition and top competitor skills into `redFlags`, `cvAction`, and `notes`.\n"
+        f"6. Call `batch_upsert_jobs` to log all scored jobs to Google Sheets as `Wishlist` rows.\n"
+        f"7. Report: (a) how many raw / untracked jobs were found per source (plus any source errors), "
+        f"(b) a summary table of logged jobs sorted by Tier & Total Score, and "
+        f"(c) top Tier S / Tier A leads ready for Resume Tailoring & Application."
+    )
+
+
+@mcp.prompt()
+def interview_resume_evidence(focus: str = "") -> str:
+    """Run a one-question-at-a-time evidence interview to uncover verified ownership, trade-offs, and metrics."""
+    focus_line = f"Focus area requested by user: {focus}\n\n" if focus.strip() else ""
+    return (
+        f"Run a focused, one-question-at-a-time Resume Evidence Interview to strengthen my evidence bank:\n\n"
+        f"{focus_line}"
+        f"Steps:\n"
+        f"1. Read my candidate profile (`get_candidate_profile` or `tracker://profile`) and current evidence bank "
+        f"(`tracker://evidence-bank`). Optionally call `list_jobs(tier=\"Tier S\", include_details=True, limit=10)` "
+        f"and `list_jobs(tier=\"Tier A\", include_details=True, limit=10)` to inspect recurring `redFlags` and `cvAction` "
+        f"across top target roles.\n"
+        f"2. Identify the SINGLE resume bullet or project entry where ONE missing fact — individual ownership vs team work, "
+        f"an engineering decision/trade-off, scale/baseline, measurable outcome, or downstream adoption — will have the "
+        f"highest screening impact.\n"
+        f"3. Before asking, mentally check two plausible answers and confirm each would actually change how the bullet is written. "
+        f"Skip anything already confirmed in `evidence_bank.md`.\n"
+        f"4. Ask **STRICTLY ONE QUESTION AT A TIME**. Open by quoting the specific bullet/project under discussion and "
+        f"asking one crisp, concrete question (no multi-part questionnaires).\n"
+        f"5. Strict truthfulness rules:\n"
+        f"   - NEVER invent numbers, baselines, timelines, or ownership claims.\n"
+        f"   - Distinguish individual contribution from team results, measured figures from estimates, and observed outcomes from intended benefits.\n"
+        f"   - Keep qualitative outcomes when exact numbers are unavailable.\n"
+        f"6. After I answer:\n"
+        f"   - Briefly reflect the confirmed factual claim back to me so I can correct any nuance.\n"
+        f"   - Save the confirmed fact immediately via `save_confirmed_evidence(project=..., fact=..., metrics=..., tags=...)` "
+        f"before moving to the next bullet or rewriting.\n"
+        f"7. If I say 'pause' or 'stop', stop cleanly with confirmed facts saved. If I ask to rewrite, hand off directly "
+        f"to bullet rewrites grounded strictly in confirmed facts."
+    )
+
+
+@mcp.prompt()
+def tailor_for_job(job_url_or_query: str) -> str:
+    """Generate a grounded resume patch and de-AI cover letter for a target job, pausing for approval before saving."""
+    return (
+        f"Tailor my resume bullets and cover letter for this target job:\n"
+        f"Target: {job_url_or_query}\n\n"
+        f"Steps:\n"
+        f"1. Call `get_tailoring_context(job_url_or_query={job_url_or_query!r})`. "
+        f"If `liveJdFetched` is False and the full JD or 104 `apply_analysis` is not yet loaded, re-call "
+        f"`get_tailoring_context(job_url_or_query={job_url_or_query!r}, refresh_jd=True)`.\n"
+        f"2. Check `candidateContext.missingLocalFiles`. If `shared/evidence_bank.md` or `shared/cover_letter_voice.md` "
+        f"is missing, note it briefly and continue using the available context (never fabricate missing project facts).\n"
+        f"3. Produce TWO outputs for my review BEFORE saving anything:\n"
+        f"   **(A) Targeted Resume Patch (3–5 specific edits):**\n"
+        f"   - Map each bullet rewrite or section/ordering tweak directly to the JD's must-haves, `cvAction`, and "
+        f"104 `apply_analysis` top competitor skills/seniority baseline (when available).\n"
+        f"   - Show Original Wording -> Proposed Wording -> Evidence Source (`profile.md` / `evidence_bank.md`).\n"
+        f"   - Ground every edit strictly in confirmed facts (distinguish individual vs team work, measured vs estimated). "
+        f"Flag any unverified detail as `[NEEDS CONFIRMATION]` instead of guessing or inventing numbers.\n"
+        f"   **(B) De-AI Cover Letter (ready to paste):**\n"
+        f"   - Match the JD language: ~180–300 Traditional Chinese chars (104-ready) or concise ~120–180 words English.\n"
+        f"   - Model phrasing and tone closely on `cover_letter_voice.md`.\n"
+        f"   - Address the role's concrete technical pain points and how I differentiate against `apply_analysis` competitors "
+        f"(e.g., scarce skills or production trade-offs competitors lack).\n"
+        f"   - Strict De-AI taboos: ZERO sycophantic clichés (no 「深感榮幸 / 為貴司賦能 / 賦能 / 高度熱忱 / 至關重要 / "
+        f"深入探討 / 不僅僅是...更是... / 作為一名熱忱的」 or 'thrilled to apply / passionate self-starter / leverage synergies'), "
+        f"ZERO 4-byte emojis (🚀🎯💡💼), and natural varied sentence rhythm (no robotic parallel templates).\n"
+        f"4. **PAUSE FOR MY EXPLICIT CONFIRMATION.** Show a suggested `cv_version` label (e.g., `v2026-12-07-company-role`) "
+        f"and ask whether I want to tweak anything before saving.\n"
+        f"5. ONLY AFTER I approve:\n"
+        f"   - Call `save_tailoring_draft(company=..., role=..., cv_version=..., resume_edits_md=..., cover_letter_text=..., job_url=...)`.\n"
+        f"   - Call `record_tailoring_result(job_url=..., cv_version=..., cover_letter_text=..., note_append=...)` to log "
+        f"the CV version (column Y), Cover Letter (column AH), and a concise tailoring note (column V) without touching "
+        f"status, scores, or interview dates. Present the returned `apply_url` (when available) so I can open the 104 apply form directly.\n"
+        f"   - Never submit any external job application automatically."
+    )
+
+
+@mcp.prompt()
+def sync_resume_to_profile(resume_text: str = "") -> str:
+    """Sync a full resume (LaTeX, Markdown, or plain text) into shared/profile.md, evidence_bank.md, optional voice guide, and mirror to extension/shared/."""
+    resume_block = (
+        f"Updated Resume Input:\n```\n{resume_text.strip()}\n```\n\n"
+        if resume_text.strip()
+        else "The user will provide their updated resume (LaTeX, Markdown, or plain text) in the conversation.\n\n"
+    )
+    return (
+        f"Sync my updated resume into the Job Application Tracker single-source files (`shared/`) and mirror to `extension/shared/`:\n\n"
+        f"{resume_block}"
+        f"Steps:\n"
+        f"1. Call `get_candidate_docs()` first to read existing `shared/profile.md`, `shared/evidence_bank.md`, and "
+        f"`shared/cover_letter_voice.md`.\n"
+        f"2. Parse the supplied resume carefully (supporting LaTeX conditionals such as `\\ifaimode` multi-track variants, "
+        f"Markdown, or plain text). Strict truthfulness: NEVER invent metrics, timelines, employers, or skills.\n"
+        f"3. Prepare updates while preserving existing user preferences:\n"
+        f"   - **`shared/profile.md`:** Keep concise (~10–25 high-density lines) and anonymized so single/batch scoring stays sharp. "
+        f"Preserve existing `Target Roles`, `Target Floor`, and `Commute Anchor` unless the user explicitly changed them. "
+        f"Include education, languages (e.g., TOEFL/TOEIC), certifications, core stacks, verified flagship metrics, and available resume tracks.\n"
+        f"   - **`shared/evidence_bank.md` (`evidence_entries`):** Break concrete roles and projects into structured entries "
+        f"(`project`, `fact`, `metrics`, `tags`). Use `evidence_mode='merge'` by default (which deduplicates and auto-removes template "
+        f"`(Example)` blocks while keeping previously interviewed facts), or `evidence_mode='replace'` if the user explicitly asks for a full rebuild.\n"
+        f"   - **`shared/cover_letter_voice.md` (optional):** Only update if sample metrics/highlights became stale or still contain "
+        f"placeholder examples; strictly preserve Anti-Cliché rules, Tone Selection Guide, and the user's personal phrasing.\n"
+        f"4. Call `sync_candidate_profile(profile_md=..., evidence_entries=..., evidence_mode=..., cover_letter_voice_md=..., sync_extension=True)` "
+        f"(or pause for confirmation first if major preferences would be removed).\n"
+        f"5. Summarize every updated file and remind me to click Reload on the Chrome Extension at `chrome://extensions` "
+        f"whenever `extension/shared/profile.md` was synced."
+    )
+
+
+if __name__ == "__main__":
+    print("[job-tracker-mcp] Starting MCPServer over stdio...", file=sys.stderr)
+    mcp.run(transport="stdio")

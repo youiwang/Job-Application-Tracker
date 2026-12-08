@@ -1,0 +1,10 @@
+[project]
+name = "job-application-tracker-mcp"
+version = "0.1.0"
+description = "MCP server for Job Application Tracker (Google Sheets / Apps Script + 104 / Greenhouse / Google Careers / Workday)"
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.12.3",
+    "httpx>=0.27.0",
+    "mcp>=2.0.0",
+]

@@ -1,0 +1,30 @@
+# Local secrets, candidate profile, personal rubric, search presets & tailoring files (single source of truth in shared/)
+shared/config.json
+shared/profile.md
+shared/rubric.md
+shared/search.json
+shared/cover_letter_voice.md
+shared/evidence_bank.md
+
+
+# Generated per-job resume & cover letter tailoring drafts
+drafts/
+
+# Auto-mirrored copy inside extension/ for Chrome MV3 (never edit directly)
+extension/shared/
+
+# Legacy root files / env
+config.js
+profile.js
+.env
+
+# Python / uv
+mcp/.venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,71 @@
+# Job Application Scoring Rubric
+
+## Weighted Total & Tier Formula (Computed by Google Sheet)
+
+```text
+total = (scoreComp * 2) + (scoreTech * 2) + scoreLoc + scoreCult + qolMod
+maximum = 32
+```
+
+- **Tier C**: `scoreComp <= 1` OR `scoreTech <= 1` (Hard Veto) OR `total < 16`
+- **Tier B**: `scoreComp == 2` OR `scoreTech == 2` (Cap)
+- **Tier S**: `total >= 27`
+- **Tier A**: `total >= 22`
+- **Tier B**: otherwise
+
+## Dimensions
+
+Score `scoreComp`, `scoreTech`, `scoreLoc`, `scoreCult` as integers `1–5`, and `qolMod` as an integer `-2` to `+2`:
+
+- **scoreComp (購買力, 2x weight)**: Realistic annual offer for the candidate's profile and target market (replace placeholders below in your local gitignored `shared/rubric.md`):
+  - `5`: `<STRETCH_BAND>` (top target / Tier 1, or equivalent local/easy visa)
+  - `4`: `<TARGET_BAND>` (target range / Tier 2)
+  - `3`: `<MARKET_MID_BAND>` (market mid-band / Tier 3)
+  - `2`: `<BELOW_TARGET_BAND>` (below target / Tier 4)
+  - `1`: `<BELOW_FLOOR>` (**Hard Veto -> Tier C**)
+  - If posting says `待遇面議`, estimate realistically based on company tier, industry, and role.
+- **scoreTech (技術與發展, 2x weight)**:
+  - `5`: Modern data/AI/RAG/cloud/Airflow/API ownership
+  - `3`: Standard production ETL/BI
+  - `2`: Legacy/ops-heavy or narrow specialized data scope
+  - `1`: Wrong career track (PM/Marketing/Sales), pure legacy maintenance, OR disguised non-eng roles (IT support, ISO/compliance paperwork, no-code/low-code "AI" with no real coding stack) (**Hard Veto -> Tier C**)
+- **scoreLoc (純物理通勤與簽證, 1x weight)**: Pure physical commute from `<YOUR_COMMUTE_ANCHOR>` (e.g. your home district/city) or visa feasibility ONLY (do NOT factor WFH/Hybrid here):
+  - `5`: Within 20 min commute (or local/easy visa)
+  - `3`: 20–35 min commute or visa uncertainty
+  - `1`: > 35 min commute or hard/no visa
+- **scoreCult (純工程文化與團隊體質, 1x weight)**: Engineering culture, code review, tech debt, cross-team friction, growth & industry outlook ONLY (do NOT factor PTO/WFH/office hardware here):
+  - `5`: Strong modern engineering culture & growth
+  - `3`: Standard / neutral
+  - `1`: Toxic / heavy bureaucracy / major red flags
+- **qolMod (生活品質與制度紅利, -2 to +2)**:
+  - `+1` for PTO better than statutory minimum (e.g., >= 12–15d Day-1 PTO)
+  - `+1` for Hybrid/Remote flexibility
+  - `-1` for old office / poor hardware
+  - `-1` for strict punch-in / high-stress OT or excessive non-eng chores
+
+## Required Output Fields for `save_job` / `batch_upsert_jobs`
+
+- `company`: Company name from the job posting
+- `role`: Job title from the job posting
+- `link`: Canonical job URL (strip query params & trailing slashes)
+- `region`: `"TW"`, `"US"`, or `"EU"`
+- `visa`: One of `"Local (TW)"`, `"Visa Sponsored + Reloc"`, `"Visa Sponsored Only"`, `"No Sponsorship"`, `"Unclear"`
+- `source`: `"104"`, `"Google Careers"`, `"Trend Micro Careers"`, `"Appier Careers"`, `"Greenhouse"`, `"LinkedIn"`, `"Workday"`, etc.
+- `status`: Default `"Wishlist"` (valid: `Wishlist`, `Applied`, `OA/Take-home`, `1st Round`, `2nd Round`, `Final Round`, `Offer`, `Rejected`, `Ghosted`, `Closed`)
+- `location`: Office city/district or remote location
+- `workMode`: Strictly `"Onsite"`, `"Hybrid"`, or `"Remote"`
+- `comp`: Realistic annual total-comp estimate (e.g. `"<CURRENCY> <ESTIMATED_RANGE> (est. from 面議)"` or converted monthly * 14)
+- `techStack`: Comma-separated key technologies from the JD
+- `mustHaveMatch`: 對照基本條件（直球），標註綠燈與黃燈匹配項，例如：`🟢 Python/Airflow/API (4y+)｜🟡 GCP 基礎`
+- `niceToHaveMatch`: 對照偏好條件（變速球），標註綠燈與可用相近經驗補強的黃燈項，例如：`🟢 Docker/FastAPI｜🟡 缺 K8s（以 Docker/Nginx 補強）`
+- `redFlags`: 完全不具備的紅燈技能（界外球），必須以 `"🔴 "` 開頭加上純英文標準化技術關鍵字並以逗號分隔（例如：`🔴 Kubernetes, Kafka, Celery`；若無則輸出 `"None"`），以利 Google Sheet `COUNTIF` 統計
+- `cvAction`: 條列針對此職缺的 2–3 項具體履歷調整與數據量化建議
+- `scoreComp`, `scoreTech`, `scoreLoc`, `scoreCult`: Integers `1–5`
+- `qolMod`: Integer `-2` to `2`
+- `jdSummary`: Concise Traditional Chinese summary (1–2 sentences) of the role and core responsibilities
+- `notes`: 嚴格按照三段式精簡繁體中文格式輸出（可換行）：
+  ```text
+  [結論] 一句話投遞建議（主力目標 / 練手感 / 探測職等 / 跳過）與核心定位判斷。
+  [隱藏紅旗] 條列 1–3 項關鍵職涯、薪資帶或工作內容風險。
+  [亮點與破局] 核心優勢、薪資預估理由，以及面試或談薪的破局策略。
+  ```

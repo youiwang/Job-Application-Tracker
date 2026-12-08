@@ -1,0 +1,103 @@
+{
+  "default_preset": "taiwan_data_ai",
+  "exclude_title_keywords": [
+    "intern",
+    "實習",
+    "工讀",
+    "業務",
+    "sales",
+    "marketing",
+    "行銷",
+    "客服",
+    "customer support",
+    "行政",
+    "人資",
+    "hr",
+    "project manager",
+    "product manager",
+    "it support",
+    "helpdesk"
+  ],
+  "exclude_companies": [],
+  "presets": {
+    "taiwan_data_ai": {
+      "description": "Mid-to-Senior Data Engineer / Applied AI Engineer / Analytics Engineer roles in Taipei/Taiwan",
+      "keywords": [
+        "Data Engineer",
+        "AI Engineer",
+        "Analytics Engineer"
+      ],
+      "sources": [
+        "104",
+        "greenhouse",
+        "workday",
+        "google_careers",
+        "yourator"
+      ],
+      "location": "Taipei",
+      "area_104": "6001001000,6001002000",
+      "sort_by": "relevance",
+      "max_results_per_source": 15,
+      "pages_per_keyword": 1,
+      "greenhouse_boards": [
+        {
+          "slug": "appier",
+          "company": "Appier",
+          "source": "Appier Careers"
+        }
+      ],
+      "workday_boards": [
+        {
+          "host": "trendmicro.wd3.myworkdayjobs.com",
+          "tenant": "trendmicro",
+          "site": "External",
+          "company": "TrendAI (Trend Micro)",
+          "source": "Trend Micro Careers"
+        }
+      ],
+      "google_careers_locations": [
+        "Taipei, Taiwan",
+        "New Taipei City, Taiwan"
+      ],
+      "cake_locations": [
+        "Taiwan"
+      ]
+    },
+    "target_companies": {
+      "description": "Direct company career boards only (Appier Greenhouse, Trend Micro Workday, Google Careers)",
+      "keywords": [
+        "Data",
+        "AI",
+        "Machine Learning",
+        "Analytics"
+      ],
+      "sources": [
+        "greenhouse",
+        "workday",
+        "google_careers"
+      ],
+      "location": "Taipei",
+      "max_results_per_source": 20,
+      "greenhouse_boards": [
+        {
+          "slug": "appier",
+          "company": "Appier",
+          "source": "Appier Careers"
+        }
+      ],
+      "workday_boards": [
+        {
+          "host": "trendmicro.wd3.myworkdayjobs.com",
+          "tenant": "trendmicro",
+          "site": "External",
+          "company": "TrendAI (Trend Micro)",
+          "source": "Trend Micro Careers"
+        }
+      ],
+      "google_careers_locations": [
+        "Taipei, Taiwan",
+        "New Taipei City, Taiwan"
+      ]
+    }
+  }
+}

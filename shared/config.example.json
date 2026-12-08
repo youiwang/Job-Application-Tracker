@@ -1,0 +1,5 @@
+{
+  "APPS_SCRIPT_URL": "https://script.google.com/macros/s/YOUR_SCRIPT_ID/exec",
+  "SECRET_TOKEN": "CHANGE_ME_TO_A_RANDOM_SECRET",
+  "GEMINI_API_KEY": "YOUR_GEMINI_API_KEY"
+}
