@@ -86,7 +86,7 @@ Best when you want to use ChatGPT / Gemini Web without MCP:
 3. Review the two outputs before anything is saved:
    - **(A) Targeted Resume Patch** (3–5 grounded edits mapped to JD must-haves & competitor gaps).
    - **(B) De-AI Cover Letter** (~180–300 Traditional Chinese chars for 104, or ~120–180 words English; zero AI clichés or 4-byte emojis).
-   - **Recommended `cvVersion`** — Tip: include your exact built-in 104 resume name (e.g., `Data Engineer` or `Data Engineer (v2026-12)` so the 104 modal badge matches your dropdown 1-to-1).
+   - **Recommended `cvVersion`** — Strictly match one of the exact resume names listed under `Resume Tracks Available` in your local `shared/profile.md` so the 104 modal badge matches your dropdown 1-to-1 (never invent ad-hoc labels).
 4. Once you approve, MCP calls:
    - `save_tailoring_draft(...)` → writes a local archival pack to `drafts/<YYYYMMDD>_<company>_<role>.md` (gitignored).
    - `record_tailoring_result(...)` → writes **only** `cvVersion` (Col `Y`), `coverLetter` (Col `AH`), optional appended note (Col `V`), and `lastSynced` without touching scores, status, or dates, and returns a clickable `https://www.104.com.tw/job/<id>?apply-form` link for 104 roles.
@@ -189,7 +189,7 @@ Use these directly in Antigravity, Claude Desktop, Claude Code, or Cursor with t
 ```text
 請用 job-tracker MCP 呼叫 list_jobs(include_details=True)，篩選出目前 status 為 Wishlist、Tier S 或 Tier A、且 coverLetter 為空的 104 職缺（先取前 5 筆）。
 逐一呼叫 get_tailoring_context（搭配 profile.md、evidence_bank.md、cover_letter_voice.md），幫我一次產出：
-1. 每筆建議選擇的 104 內建履歷名稱（例如 Data Engineer 或 Data Analyst）作為 cv_version
+1. 每筆建議選擇的 104 內建履歷名稱作為 cv_version（必須嚴格對照 profile.md 的 Resume Tracks Available 精確名稱，不可自行捏造）
 2. 每筆 180–300 字去 AI 味繁體中文自薦信草稿（符合 104 規格、無 emoji、無制式套話）
 
 先整理成表格讓我一次審核與微調；等我確認後，再逐一呼叫 save_tailoring_draft 與 record_tailoring_result 寫回 Sheet，最後列出所有可直接點擊的 ?apply-form 連結。

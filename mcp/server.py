@@ -740,6 +740,8 @@ async def record_tailoring_result(
 ) -> dict[str, Any]:
     """Record tailored CV version (col Y), Cover Letter (col AH), and optional note line (col V) for an existing Sheet row.
 
+    When `shared/profile.md` defines exact `Resume Tracks Available` (e.g., 104 dropdown resume names),
+    `cv_version` MUST strictly match one of those exact names instead of inventing ad-hoc labels.
     Strictly updates only cvVersion, optional coverLetter, optional appended notes, and lastSynced — never
     modifies status, scores, or interview dates. Returns a ready-to-click `apply_url` for 104 listings.
     """
@@ -921,7 +923,9 @@ def tailor_for_job(job_url_or_query: str) -> str:
         f"   - Strict De-AI taboos: ZERO sycophantic clichés (no 「深感榮幸 / 為貴司賦能 / 賦能 / 高度熱忱 / 至關重要 / "
         f"深入探討 / 不僅僅是...更是... / 作為一名熱忱的」 or 'thrilled to apply / passionate self-starter / leverage synergies'), "
         f"ZERO 4-byte emojis (🚀🎯💡💼), and natural varied sentence rhythm (no robotic parallel templates).\n"
-        f"4. **PAUSE FOR MY EXPLICIT CONFIRMATION.** Show a suggested `cv_version` label (e.g., `v2026-12-07-company-role`) "
+        f"4. **PAUSE FOR MY EXPLICIT CONFIRMATION.** Show the selected `cv_version` label — strictly pick one of the exact "
+        f"`Resume Tracks Available` names listed in `shared/profile.md` when defined (never invent ad-hoc names not in "
+        f"`profile.md`; only use a custom tag like `v2026-12-07-company-role` if no exact tracks are listed) — "
         f"and ask whether I want to tweak anything before saving.\n"
         f"5. ONLY AFTER I approve:\n"
         f"   - Call `save_tailoring_draft(company=..., role=..., cv_version=..., resume_edits_md=..., cover_letter_text=..., job_url=...)`.\n"
