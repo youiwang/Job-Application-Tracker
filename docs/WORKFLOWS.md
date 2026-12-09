@@ -80,24 +80,25 @@ Best when you want to use ChatGPT / Gemini Web without MCP:
 - **Sync from LaTeX / Markdown / Plain-Text Resume:** Paste your updated resume and run `sync_resume_to_profile` (calls `get_candidate_docs` → `sync_candidate_profile`). MCP updates `shared/profile.md`, `shared/evidence_bank.md` (`merge` or `replace`), and optionally `shared/cover_letter_voice.md`, then automatically mirrors `shared/{config.json, profile.md, rubric.md}` into `extension/shared/`.
 - **Evidence Interview:** Run the `interview_resume_evidence` MCP prompt to capture concrete project facts, baselines, trade-offs, and ownership boundaries. Confirmed answers are appended to `shared/evidence_bank.md` via `save_confirmed_evidence` and reused across all future tailoring sessions.
 
-### Path 3A: Single-Job Tailoring (`tailor_for_job`)
+### Path 3A: Single-Job Deep Tailoring (`tailor_for_job` — Recommended for Tier S / Top Tier A)
 1. Give Antigravity / Claude a job URL, 104 job ID, or company/role query.
-2. MCP calls `get_tailoring_context(...)` (loads Sheet row, live JD, 104 competitor `apply_analysis`, `profile.md`, `evidence_bank.md`, and `cover_letter_voice.md`).
+2. MCP calls `get_tailoring_context(..., refresh_jd=True)` — re-fetching the latest **live full JD** and **104 competitor `apply_analysis`** (applicant count, seniority mix, and top competitor skills) alongside your Sheet row, `profile.md`, `evidence_bank.md`, and `cover_letter_voice.md`.
 3. Review the two outputs before anything is saved:
    - **(A) Targeted Resume Patch** (3–5 grounded edits mapped to JD must-haves & competitor gaps).
-   - **(B) De-AI Cover Letter** (~180–300 Traditional Chinese chars for 104, or ~120–180 words English; zero AI clichés or 4-byte emojis).
+   - **(B) De-AI Cover Letter** (~180–260 Traditional Chinese chars for 104, or ~110–160 words English; plain text with zero Markdown backticks, zero 4-byte emojis, zero AI clichés, and at most 2 role-relevant achievements).
    - **Recommended `cvVersion`** — Strictly match one of the exact resume names listed under `Resume Tracks Available` in your local `shared/profile.md` so the 104 modal badge matches your dropdown 1-to-1 (never invent ad-hoc labels).
 4. Once you approve, MCP calls:
    - `save_tailoring_draft(...)` → writes a local archival pack to `drafts/<YYYYMMDD>_<company>_<role>.md` (gitignored).
    - `record_tailoring_result(...)` → writes **only** `cvVersion` (Col `Y`), `coverLetter` (Col `AH`), optional appended note (Col `V`), and `lastSynced` without touching scores, status, or dates, and returns a clickable `https://www.104.com.tw/job/<id>?apply-form` link for 104 roles.
 
-### Path 3B: Batch Cover-Letter & CV-Version Generation via MCP
-When you have multiple scored Tier S / Tier A `Wishlist` jobs ready to apply to, you can batch-generate cover letters in a single MCP conversation:
+### Path 3B: Fast Batch Cover-Letter Drafting (`Wishlist` — Uses Sheet Summary Without Live Re-Fetch)
+When you have many scored `Wishlist` jobs and want concise short drafts quickly without hammering 104 with dozens of live JD requests:
 
-1. Ask your MCP client to list all `Wishlist` jobs with `tier` in `Tier S` / `Tier A` and empty `coverLetter` (`list_jobs(include_details=True)`).
-2. Let MCP call `get_tailoring_context` for the top batch (e.g., 3–6 jobs at a time so review stays sharp).
+1. Ask your MCP client to list `Wishlist` jobs with empty `coverLetter` (`list_jobs(status="Wishlist", include_details=True)`).
+2. Draft concise cover letters directly from the existing Sheet fields (`jdSummary` Col `U`, `techStack` Col `K`, `mustHaveMatch` Col `L`, `cvAction` Col `O`) — or call `get_tailoring_context(..., refresh_jd=False)` (which skips live web fetches whenever `jdSummary` is already populated).
 3. Review all proposed `(Job, Recommended 104 Resume, Cover Letter Draft)` entries in one table and tweak any phrasing.
-4. Reply **Approve** → MCP calls `save_tailoring_draft` + `record_tailoring_result` for each approved job and outputs a clickable checklist of `https://www.104.com.tw/job/<id>?apply-form` links.
+4. Reply **Approve** → MCP writes back via `record_tailoring_result` (or `batch_upsert_jobs` for large batches) and outputs clickable `?apply-form` links.
+5. For your highest-priority **Tier S / top Tier A** targets, upgrade individual rows afterward with **Path 3A (`tailor_for_job` + `refresh_jd=True`)** to pull full live JD details and fresh 104 competitor intelligence.
 
 ---
 
@@ -180,17 +181,17 @@ Use these directly in Antigravity, Claude Desktop, Claude Code, or Cursor with t
 請用 job-tracker MCP 的 interview_resume_evidence 流程訪談我，聚焦在「資料管線優化 / AI 系統架構與量化指標」，每次問 2–3 個具體問題，等我確認事實與數據後再用 save_confirmed_evidence 存入 shared/evidence_bank.md。
 ```
 
-### 5. Single-Job Tailoring (Resume Edits + De-AI Cover Letter)
+### 5. Single-Job Deep Tailoring (Tier S / Top Tier A — Live Full JD + 104 Competitor Analysis)
 ```text
-請用 job-tracker MCP 幫我針對這個職缺做客製化履歷調整與去 AI 味自薦信（先讓我審核，確認後再寫入 drafts 與 Sheet）：<貼上 104 URL / 職缺 ID / 公司名稱>
+請用 job-tracker MCP 幫我針對這個主力職缺執行 tailor_for_job（呼叫 get_tailoring_context 時帶 refresh_jd=True 抓取最新完整網站 JD 與 104 apply_analysis 競爭者分析），產出客製化履歷調整與 180–260 字去 AI 味自薦信（先讓我審核，確認後再寫入 drafts 與 Sheet）：<貼上 104 URL / 職缺 ID / 公司名稱>
 ```
 
-### 6. Batch Cover-Letter & 104 Resume Selection (Tier S & A Wishlist)
+### 6. Fast Batch Cover-Letter & 104 Resume Selection (`Wishlist` — Uses Sheet Summary)
 ```text
-請用 job-tracker MCP 呼叫 list_jobs(include_details=True)，篩選出目前 status 為 Wishlist、Tier S 或 Tier A、且 coverLetter 為空的 104 職缺（先取前 5 筆）。
-逐一呼叫 get_tailoring_context（搭配 profile.md、evidence_bank.md、cover_letter_voice.md），幫我一次產出：
+請用 job-tracker MCP 呼叫 list_jobs(status="Wishlist", include_details=True)，篩選出 Tier S 或 Tier A、且 coverLetter 為空的 104 職缺（先取前 5 筆）。
+直接依據 Sheet 既有欄位（U 欄 jdSummary、K 欄 techStack、L 欄 mustHaveMatch、O 欄 cvAction，或 get_tailoring_context(..., refresh_jd=False)，不需逐筆重抓網站 JD），搭配 profile.md、evidence_bank.md、cover_letter_voice.md，幫我一次產出：
 1. 每筆建議選擇的 104 內建履歷名稱作為 cv_version（必須嚴格對照 profile.md 的 Resume Tracks Available 精確名稱，不可自行捏造）
-2. 每筆 180–300 字去 AI 味繁體中文自薦信草稿（符合 104 規格、無 emoji、無制式套話）
+2. 每筆 180–260 字去 AI 味繁體中文自薦信草稿（純文字、無反引號、無 emoji、無制式套話、每封只挑 2 個最對齊 JD 的實績）
 
 先整理成表格讓我一次審核與微調；等我確認後，再逐一呼叫 save_tailoring_draft 與 record_tailoring_result 寫回 Sheet，最後列出所有可直接點擊的 ?apply-form 連結。
 ```

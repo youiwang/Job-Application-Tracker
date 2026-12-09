@@ -8,12 +8,14 @@
 1. **Ban sycophantic / AI filler phrases:**
    - **ZH taboos:** 「深感榮幸」、「為貴司賦能」、「賦能」、「高度熱忱」、「作為一名熱忱的...」、「至關重要」、「深入探討」、「不僅僅是...更是...」、「在此背景下」、「致力於」、「期許能成為貴公司的一員」
    - **EN taboos:** "I am thrilled to apply", "passionate self-starter", "leverage synergies", "hit the ground running", "fast-paced environment", "I believe I would be a great fit"
-2. **No 4-byte Unicode emojis** (e.g., 🚀, 🎯, 💡, 💼) — 104 and ATS text fields can truncate or mangle them. Use plain prose, `[ 標籤 ]`, or `●` only when helpful.
-3. **Break robotic symmetry:** Vary sentence length and avoid repetitive 3-part parallel templates. Write like an engineer explaining concrete work to a hiring manager.
-4. **Anchor every claim in real evidence:** Reference actual project scope, engineering trade-offs, bottlenecks solved, and verified numbers from `shared/profile.md` and `shared/evidence_bank.md`. Never fabricate metrics or claim tools you have not used.
-5. **Target length & language:**
-   - **104 / Traditional Chinese JD:** ~180–300 Chinese characters (concise, scannable in 104's HR preview window).
-   - **English JD:** ~120–180 words, crisp and direct.
+2. **Plain text only — zero Markdown & zero 4-byte emojis:** No 4-byte Unicode emojis (🚀, 🎯, 💡, 💼) and no Markdown backticks/bold (`**`, `` `code` ``) that render literally in 104/ATS plain-text fields. Avoid unexplained internal project codenames.
+3. **Focus on at most 2 highlights (no info-dumping):** Pick only the 2 achievements most relevant to the JD. Keep sentences short and breathable (~30–50 Chinese chars per sentence; avoid cramming 4–5 projects into one run-on sentence).
+4. **No unprompted parenthetical credential dumps:** Do not tack test scores (e.g., `(TOEFL / TOEIC)`) or school names in parentheses onto an unrelated sentence — only weave them into a natural clause when the JD explicitly calls for them.
+5. **Natural company & role naming:** Naturally mention the **short company name** (strip legal suffixes like `股份有限公司` / `Inc.`) and **clean core role title** (strip job codes/location tags like `【TENG1502】` / `[R86]`) in the opening paragraph instead of generic 「貴職缺／此職缺」.
+6. **Anchor every claim in real evidence:** Reference actual project scope, engineering trade-offs, bottlenecks solved, and verified numbers from `shared/profile.md` and `shared/evidence_bank.md`. Never fabricate metrics or claim tools you have not used.
+7. **Target length & language:**
+   - **104 / Traditional Chinese JD:** ~180–260 Chinese characters (concise, scannable in 104's HR preview window).
+   - **English JD:** ~110–160 words, crisp and direct.
    - Match the JD's language unless the user specifies otherwise.
 
 ---

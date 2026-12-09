@@ -264,9 +264,13 @@ Then register the server in your MCP client using the snippet in `mcp/mcp_config
 | :--- | :--- | :--- |
 | **1. Find Jobs** | `find_jobs` / `discover_and_score_jobs` (6 sources + auto-dedupe) | Browse boards; star 104 jobs (`☆ 儲存`) → `JobStore?status=notApply` |
 | **2. Fit Check & Score** | **Single:** `evaluate_job_url`<br>**Batch:** `score_unscored_jobs` → `batch_upsert_jobs` | **Single:** `+ Track Job` (`📋 Manual` / `🤖 MCP` / `✨ API`)<br>**Batch:** `JobStore` (`⚡ Batch Sync` / `🤖 MCP Sync`) or Sheet menu `📤/📥 批次重算` |
-| **3. Tailor CV & Cover Letter** | `interview_resume_evidence` → `tailor_for_job` (single or batch) → approve → `save_tailoring_draft` + `record_tailoring_result` (writes Col `Y` & `AH`) | Edit Col `Y` (`cvVersion`) / Col `AH` (`coverLetter`) in Sheet directly |
+| **3. Tailor CV & Cover Letter** | `interview_resume_evidence` → **Batch (`Wishlist`):** draft concise ~180–260 char letters directly from Sheet fields (`jdSummary` Col `U`, `techStack`, `cvAction`; `refresh_jd=False`)<br>**Deep Single (Tier S / Top Tier A):** `tailor_for_job` with `refresh_jd=True` to pull latest live full JD + 104 `apply_analysis` → approve → `save_tailoring_draft` + `record_tailoring_result` (writes Col `Y` & `AH`) | Edit Col `Y` (`cvVersion`) / Col `AH` (`coverLetter`) in Sheet directly |
 | **4. Apply (HITL)** | Open returned `104.com.tw/job/<id>?apply-form` links (or copy from `drafts/*.md`) | **104 Apply Modal:** Check `📄 Sheet 指定履歷` badge → pick 104 resume → click `✨ 填入客製自薦信` → manually click `確認送出` |
 | **5. Log & Maintain** | `batch_update_status` / `save_job` | **Auto:** 104 post-submit `markApplied` sync (`Status`, `CV version`, `Applied date`, `Cover Letter` + 10s 1-click fallback)<br>**Batch:** `JobStore` (`✅ Sync Applied`, `🧹 Sync Closed`), closed-job auto-detect, auto-sort |
+
+> **Tailoring tip — Sheet summary vs. live JD (`refresh_jd`):**
+> - **General `Wishlist` batch drafting:** Reusing existing Sheet columns (`jdSummary` Col `U`, `techStack`, `mustHaveMatch`, `cvAction`, i.e. `get_tailoring_context(..., refresh_jd=False)`) is fast and avoids hitting 104 rate limits across dozens of rows — great for generating clean ~180–260 char short cover letter drafts.
+> - **Priority Tier S / top Tier A roles:** Run `tailor_for_job` one-by-one with `refresh_jd=True` to fetch the latest full live JD and 104 competitor `apply_analysis` (applicant count + top competitor skills) for deeper, role-specific tailoring.
 
 ### Fast Batch Workflow (104 Saved Jobs — Extension)
 
