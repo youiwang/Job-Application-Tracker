@@ -30,12 +30,13 @@ Uses presets, watchlists, and title/company exclusions defined in `shared/search
 
 - **Tool / Prompt:** `find_jobs` or `discover_and_score_jobs(preset="...", max_score=10)`
 - **Supported sources:** 104, Greenhouse, Workday (e.g., TrendAI), Google Careers, Yourator, Cake.
+- **Freshness & Recruiter Activity:** Pass `updated_within_days=7` (maps to 104's `isnew=7` filter and prunes stale ISO-dated listings from other boards) and `prioritize_active_recruiters=True` (default) or `sort_by="activity"` to surface roles with recent 104 HR actions (e.g., `10 小時前處理過履歷`, `4 天內聯絡過求職者`, `徵才行為活躍`) ahead of silent auto-bumped posts.
 - Automatically deduplicates against your existing Google Sheet rows so you only see new openings.
 
 ### Method B: Browsing + 104 Saved Jobs (`JobStore`)
 - While browsing 104, click 104's native `☆ 儲存` on interesting listings.
 - Visit `https://pda.104.com.tw/work/JobStore?status=notApply` (or click **⚡ 前往 104 儲存工作** in the extension popup) to see inline badges (`🆕 未建檔`, `🤖 待 MCP 評分`, or `✓ Tier A (25分)`) next to every saved job.
-- On Google Careers, TrendAI (Workday), Greenhouse, or LinkedIn, open any job page and use the floating `+ Track Job` button.
+- On Google Careers, TrendAI (Workday), Greenhouse, or LinkedIn (including `/jobs/search-results/?currentJobId=...` split-pane view), open any job page and use the `+ Track Job` button (placed next to LinkedIn's Apply/Save bar or floating bottom-right).
 
 ---
 
@@ -82,7 +83,7 @@ Best when you want to use ChatGPT / Gemini Web without MCP:
 
 ### Path 3A: Single-Job Deep Tailoring (`tailor_for_job` — Recommended for Tier S / Top Tier A)
 1. Give Antigravity / Claude a job URL, 104 job ID, or company/role query.
-2. MCP calls `get_tailoring_context(..., refresh_jd=True)` — re-fetching the latest **live full JD** and **104 competitor `apply_analysis`** (applicant count, seniority mix, and top competitor skills) alongside your Sheet row, `profile.md`, `evidence_bank.md`, and `cover_letter_voice.md`.
+2. MCP calls `get_tailoring_context(..., refresh_jd=True, include_company_research=True)` — re-fetching the latest **live full JD**, **104 competitor `apply_analysis`**, **104 recruiter activity**, and **company research** (104 company profile + official website business/product/tech pages via `httpx`/Playwright) alongside your Sheet row, `profile.md`, `evidence_bank.md`, and `cover_letter_voice.md`. AI clients with built-in web search can also run `companyResearch.suggestedWebQueries` to verify recent products or engineering stack details.
 3. Review the two outputs before anything is saved:
    - **(A) Targeted Resume Patch** (3–5 grounded edits mapped to JD must-haves & competitor gaps).
    - **(B) De-AI Cover Letter** (~180–260 Traditional Chinese chars for 104, or ~110–160 words English; plain text with zero Markdown backticks, zero 4-byte emojis, zero AI clichés, and at most 2 role-relevant achievements).
@@ -181,9 +182,12 @@ Use these directly in Antigravity, Claude Desktop, Claude Code, or Cursor with t
 請用 job-tracker MCP 的 interview_resume_evidence 流程訪談我，聚焦在「資料管線優化 / AI 系統架構與量化指標」，每次問 2–3 個具體問題，等我確認事實與數據後再用 save_confirmed_evidence 存入 shared/evidence_bank.md。
 ```
 
-### 5. Single-Job Deep Tailoring (Tier S / Top Tier A — Live Full JD + 104 Competitor Analysis)
+### 5. Single-Job Deep Tailoring (Tier S / Top Tier A — Live Full JD + 104 Competitor Analysis + Official Website & Google Research)
 ```text
-請用 job-tracker MCP 幫我針對這個主力職缺執行 tailor_for_job（呼叫 get_tailoring_context 時帶 refresh_jd=True 抓取最新完整網站 JD 與 104 apply_analysis 競爭者分析），產出客製化履歷調整與 180–260 字去 AI 味自薦信（先讓我審核，確認後再寫入 drafts 與 Sheet）：<貼上 104 URL / 職缺 ID / 公司名稱>
+請用 job-tracker MCP 幫我針對這個主力職缺執行 tailor_for_job：
+1. 呼叫 get_tailoring_context(..., refresh_jd=True, include_company_research=True) 一次抓取最新完整網站 JD、104 apply_analysis 競爭者分析、104 公司簡介與官網業務／產品內容；
+2. 同時搭配內建網頁 / Google 搜尋查詢該公司的核心產品、商業模式、技術架構或近期動態，補齊官網不足之處；
+3. 依據上述調研結果與我的 profile / evidence_bank / cover_letter_voice，產出客製化履歷調整與 180–260 字去 AI 味自薦信（自然切入 1 個具體產品或業務痛點，絕不寫罐頭讚美；先讓我審核，確認後再寫入 drafts 與 Sheet）：<貼上 104 URL / 職缺 ID / 公司名稱>
 ```
 
 ### 6. Fast Batch Cover-Letter & 104 Resume Selection (`Wishlist` — Uses Sheet Summary)
