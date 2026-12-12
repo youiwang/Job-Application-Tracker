@@ -12,7 +12,13 @@ import httpx
 import http_104
 import job_finder
 import server
-from job_fetcher import _find_cake_job_detail, _parse_workday_cxs_url, compute_score_and_tier, normalize_job_url
+from job_fetcher import (
+    _find_cake_job_detail,
+    _parse_workday_cxs_url,
+    compute_score_and_tier,
+    extract_104_recruiter_activity,
+    normalize_job_url,
+)
 
 
 class TestMCPServer(unittest.TestCase):
@@ -184,6 +190,11 @@ class TestJobFinderParsersAndDedup(unittest.TestCase):
                         "appearDate": "20261207",
                         "remoteWorkType": 2,
                         "descSnippet": "Build Airflow pipelines",
+                        "hasHrBehavior": True,
+                        "interactionRecord": {
+                            "lastProcessedResumeDesc": "",
+                            "lastCustReplyDesc": "4 天內聯絡過求職者",
+                        },
                     }
                 ]
             }
@@ -193,6 +204,70 @@ class TestJobFinderParsersAndDedup(unittest.TestCase):
         self.assertEqual(items[0]["link"], "https://www.104.com.tw/job/8abc1")
         self.assertEqual(items[0]["workMode"], "Hybrid")
         self.assertEqual(items[0]["postedDate"], "2026-12-07")
+        act = items[0]["recruiterActivity"]
+        self.assertTrue(act["hasRecentActivity"])
+        self.assertEqual(act["lastCandidateContact"], "4 天內聯絡過求職者")
+        self.assertTrue(act["activeHiringBehavior"])
+        self.assertEqual(act["recencyHours"], 96.0)
+        self.assertEqual(act["signals"], ["4 天內聯絡過求職者", "徵才行為活躍"])
+        self.assertIn("4 天內聯絡過求職者", items[0]["snippet"])
+
+    def test_104_recruiter_activity_isnew_and_ranking(self) -> None:
+        a1 = extract_104_recruiter_activity({"lastProcessedResumeDesc": "10 小時前處理過履歷"}, False)
+        self.assertEqual(a1["recencyHours"], 10.0)
+        self.assertEqual(a1["signals"], ["10 小時前處理過履歷"])
+
+        a2 = extract_104_recruiter_activity({}, True)
+        self.assertIsNone(a2["recencyHours"])
+        self.assertEqual(a2["signals"], ["徵才行為活躍"])
+
+        a3 = extract_104_recruiter_activity({}, False)
+        self.assertFalse(a3["hasRecentActivity"])
+        self.assertEqual(a3["summary"], "")
+
+        self.assertEqual(job_finder._resolve_104_isnew(None), "")
+        self.assertEqual(job_finder._resolve_104_isnew(1), "0")
+        self.assertEqual(job_finder._resolve_104_isnew(3), "3")
+        self.assertEqual(job_finder._resolve_104_isnew(7), "7")
+        self.assertEqual(job_finder._resolve_104_isnew(14), "14")
+        self.assertEqual(job_finder._resolve_104_isnew(30), "30")
+
+        sample = [
+            {
+                "title": "Silent Same-Day",
+                "postedDate": "2026-12-12",
+                "recruiterActivity": extract_104_recruiter_activity({}, False),
+            },
+            {
+                "title": "Active Badge Same-Day",
+                "postedDate": "2026-12-12",
+                "recruiterActivity": extract_104_recruiter_activity({}, True),
+            },
+            {
+                "title": "Reviewed 10h Ago Older Date",
+                "postedDate": "2026-12-10",
+                "recruiterActivity": extract_104_recruiter_activity({"lastProcessedResumeDesc": "10 小時前處理過履歷"}, False),
+            },
+            {
+                "title": "Replied 3d Ago Same-Day",
+                "postedDate": "2026-12-12",
+                "recruiterActivity": extract_104_recruiter_activity({"lastCustReplyDesc": "3 天內聯絡過求職者"}, True),
+            },
+        ]
+
+        # sort_by='date' + prioritize_active_recruiters=True keeps newer date first, but promotes active recruiters on same date
+        by_date = job_finder._sort_104_items(sample, sort_by="date", prioritize_active_recruiters=True)
+        self.assertEqual(
+            [j["title"] for j in by_date],
+            ["Replied 3d Ago Same-Day", "Active Badge Same-Day", "Silent Same-Day", "Reviewed 10h Ago Older Date"],
+        )
+
+        # sort_by='activity' puts most recently active recruiter strictly first regardless of appearDate
+        by_act = job_finder._sort_104_items(sample, sort_by="activity", prioritize_active_recruiters=True)
+        self.assertEqual(
+            [j["title"] for j in by_act],
+            ["Reviewed 10h Ago Older Date", "Replied 3d Ago Same-Day", "Active Badge Same-Day", "Silent Same-Day"],
+        )
 
     def test_parse_greenhouse_and_workday_items(self) -> None:
         gh_payload = {
@@ -549,6 +624,75 @@ class TestWorkdayAnd104Throttling(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["company"], "GoodCo")
+
+    async def test_search_104_passes_isnew_param_and_referer_and_filters_stale_merged(self) -> None:
+        seen_params: list[dict[str, str]] = []
+        seen_referers: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_params.append(dict(request.url.params))
+            seen_referers.append(request.headers.get("referer", ""))
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "list": [
+                            {
+                                "jobName": "Silent Job",
+                                "custName": "QuietCo",
+                                "link": {"job": "//www.104.com.tw/job/quiet1"},
+                                "appearDate": "20261212",
+                                "hasHrBehavior": False,
+                                "interactionRecord": {},
+                            },
+                            {
+                                "jobName": "Hot Active Job",
+                                "custName": "ActiveCo",
+                                "link": {"job": "//www.104.com.tw/job/active1"},
+                                "appearDate": "20261212",
+                                "hasHrBehavior": True,
+                                "interactionRecord": {"lastProcessedResumeDesc": "18 小時前處理過履歷"},
+                            },
+                        ]
+                    }
+                },
+            )
+
+        with (
+            patch.object(http_104, "JITTER_RANGE", (0.0, 0.0)),
+            patch.object(http_104.asyncio, "sleep", AsyncMock()),
+            patch.object(job_finder, "SEARCH_104_DELAY_RANGE", (0.0, 0.0)),
+        ):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_client:
+                items = await job_finder.search_104(
+                    mock_client,
+                    keywords=["Data Engineer"],
+                    location="Taipei",
+                    sort_by="date",
+                    updated_within_days=7,
+                    prioritize_active_recruiters=True,
+                )
+
+        self.assertEqual(seen_params[0].get("isnew"), "7")
+        self.assertIn("isnew=7", seen_referers[0])
+        self.assertEqual([i["company"] for i in items], ["ActiveCo", "QuietCo"])
+
+        # _merge_and_filter_results drops stale ISO dates older than updated_within_days while keeping relative/blank dates
+        merged = job_finder._merge_and_filter_results(
+            source_keys=["greenhouse"],
+            raw_outcomes=[
+                [
+                    {"title": "Old Role", "company": "OldCo", "link": "https://job-boards.greenhouse.io/a/jobs/1", "postedDate": "2020-01-01"},
+                    {"title": "Undated Role", "company": "Google", "link": "https://www.google.com/about/careers/applications/jobs/results/1", "postedDate": ""},
+                ]
+            ],
+            clean_keywords=["Data Engineer"],
+            norm_sources=["greenhouse"],
+            location="Taipei",
+            updated_within_days=7,
+        )
+        self.assertEqual(merged["skippedStale"], 1)
+        self.assertEqual([j["company"] for j in merged["jobs"]], ["Google"])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,10 @@ shared/evidence_bank.md
 # Generated per-job resume & cover letter tailoring drafts
 drafts/
 
+# Persistent Playwright browser profile (cookies, login sessions, cache — never commit)
+mcp/browser_profile/
+browser_profile/
+
 # Auto-mirrored copy inside extension/ for Chrome MV3 (never edit directly)
 extension/shared/
 

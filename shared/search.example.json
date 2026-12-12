@@ -37,6 +37,8 @@
       "location": "Taipei",
       "area_104": "6001001000,6001002000",
       "sort_by": "relevance",
+      "updated_within_days": 7,
+      "prioritize_active_recruiters": true,
       "max_results_per_source": 15,
       "pages_per_keyword": 1,
       "greenhouse_boards": [

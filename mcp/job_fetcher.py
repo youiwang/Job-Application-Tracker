@@ -13,6 +13,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from apply_analysis import extract_104_metadata_from_content_payload, fetch_104_apply_analysis
+from browser_manager import BrowserManager, get_active_browser_manager
 from http_104 import USER_AGENT, fetch_104_json
 
 MAX_BATCH_FETCH_URLS = 15
@@ -104,7 +105,88 @@ def _infer_visa(region: str, desc_text: str) -> str:
     return "Unclear"
 
 
-async def fetch_104_job(job_id: str, include_analysis: bool = True) -> dict[str, Any]:
+def _normalize_104_appear_date(raw_date: Any) -> str:
+    text = str(raw_date or "").strip()
+    if not text:
+        return ""
+    if re.fullmatch(r"\d{8}", text):
+        return f"{text[:4]}-{text[4:6]}-{text[6:8]}"
+    m = re.fullmatch(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})", text)
+    if m:
+        return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    return text
+
+
+def _parse_104_recency_hours(text: str) -> float | None:
+    """Convert 104 recruiter interaction text (e.g. '10 小時前處理過履歷', '3 天內處理過履歷') into approximate hours."""
+    s = (text or "").strip()
+    if not s:
+        return None
+    if any(tok in s for tok in ("剛剛", "剛才", "稍早")):
+        return 0.5
+    m_min = re.search(r"(\d+)\s*分鐘", s)
+    if m_min:
+        return round(max(1, int(m_min.group(1))) / 60.0, 2)
+    m_hr = re.search(r"(\d+)\s*小時", s)
+    if m_hr:
+        return float(max(1, int(m_hr.group(1))))
+    if any(tok in s for tok in ("今天", "今日", "本日")):
+        return 12.0
+    m_day = re.search(r"(\d+)\s*[天日]", s)
+    if m_day:
+        return float(max(1, int(m_day.group(1))) * 24)
+    m_week = re.search(r"(\d+)\s*[週周]", s)
+    if m_week:
+        return float(max(1, int(m_week.group(1))) * 24 * 7)
+    return None
+
+
+def extract_104_recruiter_activity(
+    interaction_record: Any,
+    has_hr_behavior: Any = False,
+) -> dict[str, Any]:
+    """Extract structured 104 recruiter activity signals (resume review, candidate contact, active hiring)."""
+    rec = interaction_record if isinstance(interaction_record, dict) else {}
+    last_processed = str(rec.get("lastProcessedResumeDesc") or "").strip()
+    last_contact = str(rec.get("lastCustReplyDesc") or "").strip()
+    active_hr = bool(has_hr_behavior)
+
+    signals: list[str] = []
+    if last_processed:
+        signals.append(last_processed)
+    if last_contact and last_contact not in signals:
+        signals.append(last_contact)
+    if active_hr:
+        signals.append("徵才行為活躍")
+
+    hours_candidates = [
+        h
+        for h in (
+            _parse_104_recency_hours(last_processed),
+            _parse_104_recency_hours(last_contact),
+        )
+        if h is not None
+    ]
+    recency_hours = min(hours_candidates) if hours_candidates else None
+
+    return {
+        "hasRecentActivity": bool(signals),
+        "signals": signals,
+        "summary": " | ".join(signals),
+        "lastProcessedResume": last_processed,
+        "lastCandidateContact": last_contact,
+        "activeHiringBehavior": active_hr,
+        "recencyHours": recency_hours,
+    }
+
+
+async def fetch_104_job(
+    job_id: str,
+    include_analysis: bool = True,
+    *,
+    browser_manager: BrowserManager | None = None,
+    use_browser: bool = False,
+) -> dict[str, Any]:
     clean_id = job_id.strip()
     if not clean_id:
         raise ValueError("Missing 104 jobId")
@@ -118,6 +200,8 @@ async def fetch_104_job(job_id: str, include_analysis: bool = True) -> dict[str,
         timeout=12.0,
         max_retries=2,
         total_timeout=25.0,
+        browser_manager=browser_manager,
+        use_browser=use_browser,
     )
     if fetch_res.status_code == 404:
         return {
@@ -218,6 +302,19 @@ async def fetch_104_job(job_id: str, include_analysis: bool = True) -> dict[str,
     jd_text = "\n\n".join(parts)[:24000]
 
     work_mode = _infer_work_mode(f"{remote_desc} {role} {desc} {other_req} {welfare_line}")
+    updated_date = _normalize_104_appear_date(header.get("appearDate"))
+    recruiter_activity = extract_104_recruiter_activity(
+        d.get("interactionRecord"),
+        header.get("hasHrBehavior"),
+    )
+    cust_no = str(d.get("custNo") or "").strip()
+    cust_url = str(header.get("custUrl") or "").strip()
+    if cust_url.startswith("//"):
+        cust_url = f"https:{cust_url}"
+    elif not cust_url and cust_no:
+        cust_url = f"https://www.104.com.tw/company/{cust_no}"
+    industry = str(d.get("industry") or "").strip()
+    employees = str(d.get("employees") or "").strip()
 
     result: dict[str, Any] = {
         "ok": True,
@@ -232,8 +329,20 @@ async def fetch_104_job(job_id: str, include_analysis: bool = True) -> dict[str,
         "rawSalary": raw_salary,
         "location": location,
         "workMode": work_mode,
+        "updatedDate": updated_date,
+        "recruiterActivity": recruiter_activity,
         "jdText": jd_text,
     }
+    if cust_no:
+        result["custNo"] = cust_no
+    if cust_url:
+        result["custUrl"] = cust_url
+    if industry:
+        result["industry"] = industry
+    if employees:
+        result["employees"] = employees
+    if fetch_res.via and fetch_res.via != "httpx":
+        result["fetchedVia"] = fetch_res.via
     if include_analysis and apply_analysis is not None:
         result["apply_analysis"] = apply_analysis
     return result
@@ -366,8 +475,13 @@ async def fetch_workday_job(url: str) -> dict[str, Any]:
     return await fetch_generic_html_job(url)
 
 
-async def fetch_yourator_job(url: str) -> dict[str, Any]:
-    result = await fetch_generic_html_job(url)
+async def fetch_yourator_job(
+    url: str,
+    *,
+    browser_manager: BrowserManager | None = None,
+    use_browser: bool = False,
+) -> dict[str, Any]:
+    result = await fetch_generic_html_job(url, browser_manager=browser_manager, use_browser=use_browser)
     result["source"] = "Yourator"
     if not result.get("region") or result["region"] == "EU":
         if not result.get("location") or _is_taiwan_location(result.get("location", "")):
@@ -393,34 +507,8 @@ def _find_cake_job_detail(next_data: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-async def fetch_cake_job(url: str) -> dict[str, Any]:
-    async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
-        res = await client.get(
-            url,
-            headers={
-                "User-Agent": USER_AGENT,
-                "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-            },
-        )
-    if res.status_code == 404:
-        return {
-            "ok": True,
-            "closed": True,
-            "source": "Cake",
-            "link": url.split("?")[0].rstrip("/"),
-            "message": "Cake job posting returned HTTP 404 (likely closed).",
-        }
-    if res.status_code == 403 and (
-        res.headers.get("cf-mitigated") == "challenge" or "Just a moment..." in res.text
-    ):
-        return {
-            "ok": False,
-            "source": "Cake",
-            "link": url.split("?")[0].rstrip("/"),
-            "error": "Cake (cake.me) is gated by a Cloudflare browser verification challenge and cannot be fetched over bare HTTP.",
-        }
-    res.raise_for_status()
-    soup = BeautifulSoup(res.text, "html.parser")
+def _parse_cake_html_job(url: str, html_text: str, rendered_text: str = "") -> dict[str, Any]:
+    soup = BeautifulSoup(html_text, "html.parser")
     script = soup.find("script", id="__NEXT_DATA__")
     if script and script.string:
         try:
@@ -466,9 +554,76 @@ async def fetch_cake_job(url: str) -> dict[str, Any]:
                 "jdText": jd_text,
             }
 
-    result = await fetch_generic_html_job(url)
+    result = _parse_generic_html_job(url, html_text, rendered_text=rendered_text)
     result["source"] = "Cake"
     return result
+
+
+async def fetch_cake_job(
+    url: str,
+    *,
+    browser_manager: BrowserManager | None = None,
+    use_browser: bool = False,
+) -> dict[str, Any]:
+    active_browser = browser_manager if browser_manager is not None else get_active_browser_manager()
+    canonical = url.split("?")[0].rstrip("/")
+
+    async def _fetch_via_browser() -> dict[str, Any]:
+        assert active_browser is not None
+        page_res = await active_browser.fetch_page(url, scroll=True)
+        if page_res.status_code == 404:
+            return {
+                "ok": True,
+                "closed": True,
+                "source": "Cake",
+                "link": canonical,
+                "message": "Cake job posting returned HTTP 404 (likely closed).",
+            }
+        if not page_res.ok:
+            return {
+                "ok": False,
+                "closed": False,
+                "source": "Cake",
+                "link": canonical,
+                "status_code": page_res.status_code,
+                "error": page_res.error or "Cake Playwright fetch failed.",
+            }
+        parsed_job = _parse_cake_html_job(page_res.final_url or url, page_res.html, rendered_text=page_res.text)
+        parsed_job["fetchedVia"] = "playwright"
+        return parsed_job
+
+    if use_browser and active_browser is not None:
+        return await _fetch_via_browser()
+
+    async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+        res = await client.get(
+            url,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+            },
+        )
+    if res.status_code == 404:
+        return {
+            "ok": True,
+            "closed": True,
+            "source": "Cake",
+            "link": canonical,
+            "message": "Cake job posting returned HTTP 404 (likely closed).",
+        }
+    if res.status_code == 403 and (
+        res.headers.get("cf-mitigated") == "challenge" or "Just a moment..." in res.text
+    ):
+        if active_browser is not None:
+            return await _fetch_via_browser()
+        return {
+            "ok": False,
+            "source": "Cake",
+            "link": canonical,
+            "error": "Cake (cake.me) is gated by a Cloudflare browser verification challenge and cannot be fetched over bare HTTP.",
+        }
+    res.raise_for_status()
+    return _parse_cake_html_job(url, res.text)
 
 
 def _extract_json_ld_job(soup: BeautifulSoup) -> dict[str, Any] | None:
@@ -493,20 +648,10 @@ def _extract_json_ld_job(soup: BeautifulSoup) -> dict[str, Any] | None:
     return None
 
 
-async def fetch_generic_html_job(url: str) -> dict[str, Any]:
+def _parse_generic_html_job(url: str, html_text: str, rendered_text: str = "") -> dict[str, Any]:
     parsed = urlparse(url)
     host = parsed.netloc.lower()
-
-    async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
-        res = await client.get(
-            url,
-            headers={
-                "User-Agent": USER_AGENT,
-                "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-            },
-        )
-    res.raise_for_status()
-    soup = BeautifulSoup(res.text, "html.parser")
+    soup = BeautifulSoup(html_text, "html.parser")
     json_ld = _extract_json_ld_job(soup)
 
     role = ""
@@ -552,10 +697,15 @@ async def fetch_generic_html_job(url: str) -> dict[str, Any]:
         main = soup.find("main") or soup.find("article") or soup.body
         desc = re.sub(r"\n{3,}", "\n\n", main.get_text("\n", strip=True)) if main else ""
 
+    if len(desc) < 200 and rendered_text and len(rendered_text.strip()) > len(desc):
+        desc = re.sub(r"\n{3,}", "\n\n", rendered_text.strip())
+
     source = "Web"
     if "google.com" in host and "/careers/" in parsed.path:
         source = "Google Careers"
         company = company or "Google"
+    elif "linkedin.com" in host:
+        source = "LinkedIn"
     elif host.endswith(".myworkdayjobs.com"):
         if host.startswith("trendmicro."):
             source = "Trend Micro Careers"
@@ -595,7 +745,82 @@ async def fetch_generic_html_job(url: str) -> dict[str, Any]:
     return result
 
 
-async def fetch_job_posting(url: str, include_analysis: bool = True) -> dict[str, Any]:
+async def fetch_generic_html_job(
+    url: str,
+    *,
+    browser_manager: BrowserManager | None = None,
+    use_browser: bool = False,
+) -> dict[str, Any]:
+    active_browser = browser_manager if browser_manager is not None else get_active_browser_manager()
+
+    async def _fetch_via_browser() -> dict[str, Any]:
+        assert active_browser is not None
+        page_res = await active_browser.fetch_page(url, scroll=True)
+        if page_res.status_code == 404:
+            return {
+                "ok": True,
+                "closed": True,
+                "source": "Web",
+                "link": url.split("?")[0].rstrip("/"),
+                "message": "Job posting returned HTTP 404 (likely closed).",
+            }
+        if not page_res.ok:
+            return {
+                "ok": False,
+                "closed": False,
+                "source": "Web",
+                "link": url.split("?")[0].rstrip("/"),
+                "status_code": page_res.status_code,
+                "error": page_res.error or "Playwright page fetch failed.",
+            }
+        parsed_job = _parse_generic_html_job(page_res.final_url or url, page_res.html, rendered_text=page_res.text)
+        parsed_job["fetchedVia"] = "playwright"
+        return parsed_job
+
+    if use_browser and active_browser is not None:
+        return await _fetch_via_browser()
+
+    http_error: Exception | None = None
+    res: httpx.Response | None = None
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+            res = await client.get(
+                url,
+                headers={
+                    "User-Agent": USER_AGENT,
+                    "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+                },
+            )
+    except httpx.HTTPError as exc:
+        http_error = exc
+
+    if res is None:
+        if active_browser is not None:
+            return await _fetch_via_browser()
+        assert http_error is not None
+        raise http_error
+
+    if res.status_code in (403, 429, 999):
+        if active_browser is not None:
+            return await _fetch_via_browser()
+        res.raise_for_status()
+
+    res.raise_for_status()
+    result = _parse_generic_html_job(url, res.text)
+    if len(result.get("jdText") or "") < 200 and active_browser is not None:
+        browser_res = await _fetch_via_browser()
+        if browser_res.get("ok") and len(browser_res.get("jdText") or "") > len(result.get("jdText") or ""):
+            return browser_res
+    return result
+
+
+async def fetch_job_posting(
+    url: str,
+    include_analysis: bool = True,
+    *,
+    browser_manager: BrowserManager | None = None,
+    use_browser: bool = False,
+) -> dict[str, Any]:
     """Dispatch a job URL to the best site-specific fetcher."""
     raw_url = (url or "").strip()
     if not raw_url:
@@ -603,7 +828,12 @@ async def fetch_job_posting(url: str, include_analysis: bool = True) -> dict[str
 
     # Allow bare 104 job IDs (e.g., "7abc1")
     if re.fullmatch(r"[a-zA-Z0-9]{4,12}", raw_url):
-        return await fetch_104_job(raw_url, include_analysis=include_analysis)
+        return await fetch_104_job(
+            raw_url,
+            include_analysis=include_analysis,
+            browser_manager=browser_manager,
+            use_browser=use_browser,
+        )
 
     parsed = urlparse(raw_url)
     host = parsed.netloc.lower()
@@ -611,7 +841,12 @@ async def fetch_job_posting(url: str, include_analysis: bool = True) -> dict[str
     if host in ("www.104.com.tw", "104.com.tw") or host.endswith(".104.com.tw"):
         m = re.search(r"/job/([a-zA-Z0-9]+)", parsed.path)
         if m:
-            return await fetch_104_job(m.group(1), include_analysis=include_analysis)
+            return await fetch_104_job(
+                m.group(1),
+                include_analysis=include_analysis,
+                browser_manager=browser_manager,
+                use_browser=use_browser,
+            )
 
     if "greenhouse.io" in host:
         return await fetch_greenhouse_job(raw_url)
@@ -620,20 +855,23 @@ async def fetch_job_posting(url: str, include_analysis: bool = True) -> dict[str
         return await fetch_workday_job(raw_url)
 
     if "yourator.co" in host:
-        return await fetch_yourator_job(raw_url)
+        return await fetch_yourator_job(raw_url, browser_manager=browser_manager, use_browser=use_browser)
 
     if "cake.me" in host or "cakeresume.com" in host:
-        return await fetch_cake_job(raw_url)
+        return await fetch_cake_job(raw_url, browser_manager=browser_manager, use_browser=use_browser)
 
-    return await fetch_generic_html_job(raw_url)
+    return await fetch_generic_html_job(raw_url, browser_manager=browser_manager, use_browser=use_browser)
 
 
 async def fetch_job_postings_batch(
     urls: list[str],
     include_analysis: bool = True,
     max_urls: int = MAX_BATCH_FETCH_URLS,
+    *,
+    browser_manager: BrowserManager | None = None,
+    use_browser: bool = False,
 ) -> dict[str, Any]:
-    """Fetch up to `max_urls` job postings concurrently using bounded concurrency and shared 104 session."""
+    """Fetch up to `max_urls` job postings concurrently using bounded concurrency and shared 104/Playwright session."""
     clean_urls = list(dict.fromkeys(str(u).strip() for u in (urls or []) if u and str(u).strip()))
     if not clean_urls:
         return {
@@ -657,7 +895,12 @@ async def fetch_job_postings_batch(
     async def _fetch_one(target: str) -> dict[str, Any]:
         async with batch_sem:
             try:
-                return await fetch_job_posting(target, include_analysis=include_analysis)
+                return await fetch_job_posting(
+                    target,
+                    include_analysis=include_analysis,
+                    browser_manager=browser_manager,
+                    use_browser=use_browser,
+                )
             except Exception as exc:
                 status_code = getattr(getattr(exc, "response", None), "status_code", None)
                 return {

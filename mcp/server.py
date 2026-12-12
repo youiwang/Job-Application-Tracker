@@ -6,13 +6,21 @@ Never prints to stdout (reserved for MCP JSON-RPC framing).
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 import json
 import sys
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 
+from browser_manager import (
+    BrowserManager,
+    get_active_browser_manager,
+    set_active_browser_manager,
+)
+from company_research import research_company_profile
 from config_loader import (
     load_candidate_profile,
     load_config,
@@ -23,6 +31,7 @@ from config_loader import (
     load_tailoring_candidate_context,
 )
 from gas_client import AppsScriptClient
+from http_104 import aclose_104_session
 from job_fetcher import (
     compute_score_and_tier,
     fetch_job_posting as fetch_job_posting_from_web,
@@ -39,17 +48,60 @@ from tailoring import (
     sync_candidate_profile_files,
 )
 
+if TYPE_CHECKING:
+    from playwright.async_api import BrowserContext
+
+
+@dataclass
+class AppContext:
+    browser_manager: BrowserManager
+    browser_context: BrowserContext | None = None
+
+
+@asynccontextmanager
+async def app_lifespan(server: MCPServer):
+    """Launch one shared Playwright Persistent Context on server startup and close cleanly on shutdown."""
+    manager = BrowserManager.from_env()
+    await manager.start()
+    set_active_browser_manager(manager)
+    try:
+        yield AppContext(browser_manager=manager, browser_context=manager.context)
+    finally:
+        set_active_browser_manager(None)
+        await manager.stop()
+        await aclose_104_session()
+
+
+def _resolve_browser_manager(ctx: Context | None) -> BrowserManager | None:
+    """Resolve the lifespan-managed BrowserManager from MCP Context (or active singleton fallback)."""
+    if ctx is not None:
+        try:
+            lifespan_ctx = ctx.request_context.lifespan_context
+            if isinstance(lifespan_ctx, AppContext):
+                return lifespan_ctx.browser_manager
+            mgr = getattr(lifespan_ctx, "browser_manager", None)
+            if isinstance(mgr, BrowserManager):
+                return mgr
+        except Exception:
+            pass
+    return get_active_browser_manager()
+
+
 mcp = MCPServer(
     "job-application-tracker",
+    lifespan=app_lifespan,
     instructions=(
         "Automates job discovery, fit-checking, and logging in Google Sheets via Apps Script. "
+        "Runs a shared Playwright Persistent Context (async_api) in server lifespan as an automatic fallback "
+        "for anti-bot HTTP 403s and JS-rendered job pages; inspect state with get_browser_status. "
         "To discover new untracked jobs across 104, Greenhouse, Workday, Google Careers, Yourator, and Cake, "
         "call get_search_config and find_jobs (which deduplicates against Google Sheets by default). "
         "Before scoring any job, call get_candidate_profile and get_scoring_rubric so scores match the exact rubric. "
         "Fetch full JDs with fetch_job_posting (or fetch_job_postings_batch for up to 15 URLs at once), "
         "and write results back via save_job or batch_upsert_jobs. "
         "To score jobs queued from the Chrome extension's MCP Mode, call list_jobs(unscored_only=True, include_details=True). "
-        "For resume & cover letter tailoring, call get_tailoring_context, persist confirmed interview facts via "
+        "For resume & cover letter tailoring, call get_tailoring_context (optionally with include_company_research=True "
+        "or research_company to inspect 104 company info + official website products/tech), persist confirmed interview facts via "
         "save_confirmed_evidence, save approved packs via save_tailoring_draft, and log cvVersion via record_tailoring_result. "
         "When the user supplies an updated resume (LaTeX, Markdown, or plain text), call get_candidate_docs first "
         "to preserve existing preferences, then call sync_candidate_profile to update shared/profile.md, "
@@ -231,6 +283,8 @@ def _resolve_search_params(
     greenhouse_boards: list[str] | None = None,
     exclude_title_keywords: list[str] | None = None,
     exclude_companies: list[str] | None = None,
+    updated_within_days: int | None = None,
+    prioritize_active_recruiters: bool | None = None,
 ) -> dict[str, Any]:
     cfg = load_search_config()
     presets = cfg.get("presets") if isinstance(cfg.get("presets"), dict) else {}
@@ -262,6 +316,18 @@ def _resolve_search_params(
     eff_wd_boards = selected_preset.get("workday_boards")
     eff_google_locs = selected_preset.get("google_careers_locations")
     eff_cake_locs = selected_preset.get("cake_locations")
+    preset_days = selected_preset.get("updated_within_days")
+    eff_updated_days = (
+        int(updated_within_days)
+        if updated_within_days is not None
+        else (int(preset_days) if preset_days is not None else None)
+    )
+    preset_prioritize = selected_preset.get("prioritize_active_recruiters")
+    eff_prioritize_active = (
+        bool(prioritize_active_recruiters)
+        if prioritize_active_recruiters is not None
+        else (bool(preset_prioritize) if preset_prioritize is not None else True)
+    )
 
     merged_ex_titles = list(
         dict.fromkeys(
@@ -297,6 +363,8 @@ def _resolve_search_params(
         "cake_locations": eff_cake_locs,
         "exclude_title_keywords": merged_ex_titles,
         "exclude_companies": merged_ex_companies,
+        "updated_within_days": eff_updated_days,
+        "prioritize_active_recruiters": eff_prioritize_active,
     }
 
 
@@ -314,12 +382,21 @@ async def find_jobs(
     exclude_title_keywords: list[str] | None = None,
     exclude_companies: list[str] | None = None,
     exclude_tracked: bool = True,
+    updated_within_days: int | None = None,
+    prioritize_active_recruiters: bool | None = None,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Search for job openings across 104, Greenhouse, Workday, Google Careers, Yourator, and Cake.
 
     Uses reusable presets from shared/search.json by default (or a named `preset`) and lets any
     parameter be overridden at runtime. Automatically deduplicates across keywords/sources and
     against jobs already tracked in Google Sheets when `exclude_tracked=True`.
+
+    - `updated_within_days`: Optional day window (e.g. `3`, `7`, `14`, `30`); maps to 104's `isnew` filter
+      and filters out stale ISO-dated listings from other boards.
+    - `sort_by`: `'date'` (default), `'relevance'`, or `'activity'` (rank by 104 recruiter activity first).
+    - `prioritize_active_recruiters`: When True (default), bubbles jobs with recent 104 recruiter signals
+      (e.g. '3 天內處理過履歷', '4 天內聯絡過求職者', '徵才行為活躍') ahead of silent listings on the same date.
     """
     params = _resolve_search_params(
         preset=preset,
@@ -333,6 +410,8 @@ async def find_jobs(
         greenhouse_boards=greenhouse_boards,
         exclude_title_keywords=exclude_title_keywords,
         exclude_companies=exclude_companies,
+        updated_within_days=updated_within_days,
+        prioritize_active_recruiters=prioritize_active_recruiters,
     )
 
     tracked_jobs: list[dict[str, Any]] = []
@@ -363,6 +442,9 @@ async def find_jobs(
         exclude_companies=params["exclude_companies"],
         tracked_jobs=tracked_jobs,
         exclude_tracked=exclude_tracked,
+        browser_manager=_resolve_browser_manager(ctx),
+        updated_within_days=params["updated_within_days"],
+        prioritize_active_recruiters=params["prioritize_active_recruiters"],
     )
     result["presetUsed"] = params["preset_used"]
     if sheet_warning:
@@ -393,23 +475,68 @@ def compute_score_preview(
 
 
 @mcp.tool()
-async def fetch_job_posting(url: str, include_analysis: bool = True) -> dict[str, Any]:
+async def fetch_job_posting(
+    url: str,
+    include_analysis: bool = True,
+    use_browser: bool = False,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
     """Fetch a job posting from 104, Greenhouse (e.g. Appier), Workday (e.g. Trend Micro), Google Careers, Yourator, Cake, or a general job URL.
 
     Also accepts a bare 104 job ID (e.g. '7abc1'). Returns clean metadata + JD text ready for scoring.
     For 104 postings, set include_analysis=True (default) to also attach compact competitor intelligence in `apply_analysis`.
+    Automatically falls back to the shared Playwright Persistent Context when bare HTTP is blocked (403) or a page is JS-rendered;
+    set use_browser=True to fetch directly via Playwright.
     """
-    return await fetch_job_posting_from_web(url, include_analysis=include_analysis)
+    return await fetch_job_posting_from_web(
+        url,
+        include_analysis=include_analysis,
+        browser_manager=_resolve_browser_manager(ctx),
+        use_browser=use_browser,
+    )
 
 
 @mcp.tool()
-async def fetch_job_postings_batch(urls: list[str], include_analysis: bool = True) -> dict[str, Any]:
-    """Fetch up to 15 job postings in one call using the shared bounded-concurrency HTTP session.
+async def fetch_job_postings_batch(
+    urls: list[str],
+    include_analysis: bool = True,
+    use_browser: bool = False,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """Fetch up to 15 job postings in one call using the shared bounded-concurrency HTTP / Playwright session.
 
-    Accepts full URLs or bare 104 job IDs. Reuses warmed 104 cookies/TLS connections through an internal
-    Semaphore(3) to avoid rate limits and MCP tool-call queueing timeouts during multi-job Fit Checks.
+    Accepts full URLs or bare 104 job IDs. Reuses warmed 104 cookies/TLS connections and the lifespan-managed
+    Playwright Persistent Context (with per-site serialization) to avoid rate limits during multi-job Fit Checks.
     """
-    return await fetch_job_postings_batch_from_web(urls, include_analysis=include_analysis)
+    return await fetch_job_postings_batch_from_web(
+        urls,
+        include_analysis=include_analysis,
+        browser_manager=_resolve_browser_manager(ctx),
+        use_browser=use_browser,
+    )
+
+
+@mcp.tool()
+def get_browser_status(ctx: Context | None = None) -> dict[str, Any]:
+    """Return runtime status of the shared Playwright Persistent Context and any active anti-bot domain cooldowns."""
+    manager = _resolve_browser_manager(ctx)
+    if manager is None:
+        return {
+            "ok": True,
+            "running": False,
+            "message": "No Playwright BrowserManager is active (server lifespan not started).",
+        }
+    return {"ok": True, **manager.get_status()}
+
+
+@mcp.tool()
+def clear_browser_cooldown(domain: str = "", ctx: Context | None = None) -> dict[str, Any]:
+    """Clear an active anti-bot cooldown for one domain (e.g. '104.com.tw' or 'cake.me') or all domains if omitted."""
+    manager = _resolve_browser_manager(ctx)
+    if manager is None:
+        return {"ok": False, "cleared": [], "error": "No Playwright BrowserManager is active."}
+    cleared = manager.clear_cooldown(domain)
+    return {"ok": True, "cleared": cleared}
 
 
 @mcp.tool()
@@ -591,11 +718,49 @@ async def batch_update_status(updates: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 @mcp.tool()
-async def get_tailoring_context(job_url_or_query: str, refresh_jd: bool = False) -> dict[str, Any]:
-    """Return a compact tailoring bundle for one job: Sheet fields, candidate docs, and optional live JD + apply_analysis.
+async def research_company(
+    company_name: str = "",
+    job_url: str = "",
+    company_url: str = "",
+    include_website: bool = True,
+    max_subpages: int = 2,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """Research a target company's business scope, products, and technology from 104 company profile + official website.
+
+    Provide at least one of `company_name`, `job_url` (e.g. 104 job URL/ID or company career URL), or `company_url`
+    (official website or 104 company page). Automatically uses the shared Playwright Persistent Context as fallback
+    for JS-rendered websites, and returns `suggestedWebQueries` for supplementary Google/web search.
+    """
+    if not (company_name.strip() or job_url.strip() or company_url.strip()):
+        return {
+            "ok": False,
+            "error": "Provide at least one of company_name, job_url, or company_url.",
+        }
+    return await research_company_profile(
+        company_name=company_name,
+        job_url=job_url,
+        company_url=company_url,
+        include_website=include_website,
+        max_subpages=max_subpages,
+        browser_manager=_resolve_browser_manager(ctx),
+    )
+
+
+@mcp.tool()
+async def get_tailoring_context(
+    job_url_or_query: str,
+    refresh_jd: bool = False,
+    include_company_research: bool = False,
+    company_url: str = "",
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """Return a compact tailoring bundle for one job: Sheet fields, candidate docs, optional live JD + apply_analysis, and optional company research.
 
     Looks up the tracked job in Google Sheets by canonical URL, 104 job ID, or company/role query.
     Fetches live JD (with 104 apply_analysis) only when `refresh_jd=True` or when `jdSummary` is empty.
+    Set `include_company_research=True` (recommended for Tier S / top Tier A deep tailoring) to also fetch
+    104 company profile + official website business/product/tech excerpts and suggested web search queries.
     """
     query = (job_url_or_query or "").strip()
     if not query:
@@ -660,7 +825,11 @@ async def get_tailoring_context(job_url_or_query: str, refresh_jd: bool = False)
     live_jd: dict[str, Any] | None = None
     if should_fetch_live:
         try:
-            fetched = await fetch_job_posting_from_web(target_link, include_analysis=True)
+            browser_mgr = _resolve_browser_manager(ctx)
+            fetch_kwargs: dict[str, Any] = {"include_analysis": True}
+            if browser_mgr is not None:
+                fetch_kwargs["browser_manager"] = browser_mgr
+            fetched = await fetch_job_posting_from_web(target_link, **fetch_kwargs)
             live_jd = fetched
             if matched_record is None and fetched.get("ok") and not fetched.get("closed"):
                 if not job_bundle["company"] and fetched.get("company"):
@@ -676,6 +845,29 @@ async def get_tailoring_context(job_url_or_query: str, refresh_jd: bool = False)
                 "error": f"{type(exc).__name__}: {exc}",
             }
 
+    company_research: dict[str, Any] | None = None
+    if include_company_research:
+        cust_no_from_live = ""
+        if isinstance(live_jd, dict) and live_jd.get("ok"):
+            cust_no_from_live = str(live_jd.get("custNo") or "").strip()
+        try:
+            company_research = await research_company_profile(
+                company_name=job_bundle["company"],
+                job_url=target_link,
+                company_url=company_url,
+                cust_no_104=cust_no_from_live,
+                role=job_bundle["role"],
+                include_website=True,
+                max_subpages=2,
+                browser_manager=_resolve_browser_manager(ctx),
+            )
+        except Exception as exc:
+            company_research = {
+                "ok": False,
+                "company": job_bundle["company"],
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+
     result: dict[str, Any] = {
         "ok": True,
         "foundInSheet": matched_record is not None,
@@ -685,6 +877,8 @@ async def get_tailoring_context(job_url_or_query: str, refresh_jd: bool = False)
     }
     if should_fetch_live:
         result["liveJd"] = live_jd
+    if include_company_research:
+        result["companyResearch"] = company_research
     if other_matches:
         result["otherMatches"] = other_matches
     return result
@@ -822,7 +1016,9 @@ def evaluate_job_url(url: str) -> str:
         f"2. Call `fetch_job_posting(url)` and `lookup_job(url)` to see if it's already tracked.\n"
         f"3. Give me a candid Traditional Chinese breakdown (hidden red flags, salary estimate, interview leverage). "
         f"When `apply_analysis` is present and available, factor applicant competition (count/range, seniority/education mix) "
-        f"and top competitor skills into `redFlags`, `cvAction`, and `notes`.\n"
+        f"and top competitor skills into `redFlags`, `cvAction`, and `notes`. "
+        f"When `recruiterActivity` is present on 104 postings (e.g. recent resume review, candidate replies, active hiring), "
+        f"mention HR responsiveness in `notes` to help prioritize active roles over stale auto-bumped listings.\n"
         f"4. Call `save_job` with all rubric fields filled (preserving existing `status` if already tracked)."
     )
 
@@ -838,7 +1034,8 @@ def score_unscored_jobs(limit: int = 10) -> str:
         f"3. For unscored jobs missing the full JD (or 104/Greenhouse URLs), "
         f"call `fetch_job_postings_batch(links)` (or `fetch_job_posting(link)` for single URLs) to get full JDs.\n"
         f"4. Score every job independently against the rubric (no score drift). "
-        f"When `apply_analysis` is available on 104 postings, factor applicant competition and top competitor skills into `redFlags`, `cvAction`, and `notes`.\n"
+        f"When `apply_analysis` is available on 104 postings, factor applicant competition and top competitor skills into `redFlags`, `cvAction`, and `notes`. "
+        f"Also note `recruiterActivity` signals (recent resume review / candidate contact / active hiring) in `notes` when present.\n"
         f"5. Call `batch_upsert_jobs` with all scored records, then give me a concise summary table sorted by Tier & Total Score."
     )
 
@@ -856,7 +1053,8 @@ def discover_and_score_jobs(preset: str = "", max_score: int = 10) -> str:
         f"(skip obvious non-fits, junior-floor roles, or wrong career tracks).\n"
         f"4. Call `fetch_job_postings_batch(links)` for the shortlisted jobs to fetch full JDs and 104 `apply_analysis` in one call (skip closed/failed rows).\n"
         f"5. Score every shortlisted job independently against the exact rubric (verify Tier/total with `compute_score_preview` if needed). "
-        f"When `apply_analysis` is available on 104 postings, factor applicant competition and top competitor skills into `redFlags`, `cvAction`, and `notes`.\n"
+        f"When `apply_analysis` is available on 104 postings, factor applicant competition and top competitor skills into `redFlags`, `cvAction`, and `notes`. "
+        f"Also factor `recruiterActivity` (e.g. recent resume review, candidate replies, active hiring behavior) into `notes` and application priority.\n"
         f"6. Call `batch_upsert_jobs` to log all scored jobs to Google Sheets as `Wishlist` rows.\n"
         f"7. Report: (a) how many raw / untracked jobs were found per source (plus any source errors), "
         f"(b) a summary table of logged jobs sorted by Tier & Total Score, and "
@@ -897,21 +1095,37 @@ def interview_resume_evidence(focus: str = "") -> str:
 
 
 @mcp.prompt()
-def tailor_for_job(job_url_or_query: str) -> str:
+def tailor_for_job(job_url_or_query: str, include_company_research: bool = True) -> str:
     """Generate a grounded resume patch and de-AI cover letter for a target job, pausing for approval before saving."""
+    research_flag = "True" if include_company_research else "False"
+    research_step = (
+        f"2. **Company & Product Research (Official Site + Web Search):** Inspect `companyResearch` returned above "
+        f"(104 company profile + official website business scope/products/tech). If official website info is thin or missing, "
+        f"call `research_company` with an explicit `company_url` if known AND use your built-in **Google / Web Search** "
+        f"(starting with `companyResearch.suggestedWebQueries`) to verify the company's actual business scope, flagship products, "
+        f"customer segment, and public engineering/tech stack. Never invent unverified company claims.\n"
+        f"3. Check `candidateContext.missingLocalFiles`. If `shared/evidence_bank.md` or `shared/cover_letter_voice.md` "
+        f"is missing, note it briefly and continue using the available context (never fabricate missing project facts).\n"
+        f"4. Produce TWO outputs for my review BEFORE saving anything:\n"
+        if include_company_research
+        else (
+            f"2. Check `candidateContext.missingLocalFiles`. If `shared/evidence_bank.md` or `shared/cover_letter_voice.md` "
+            f"is missing, note it briefly and continue using the available context (never fabricate missing project facts).\n"
+            f"3. Produce TWO outputs for my review BEFORE saving anything:\n"
+        )
+    )
+    pause_num = "5" if include_company_research else "4"
+    save_num = "6" if include_company_research else "5"
     return (
         f"Tailor my resume bullets and cover letter for this target job:\n"
         f"Target: {job_url_or_query}\n\n"
         f"Steps:\n"
-        f"1. Call `get_tailoring_context(job_url_or_query={job_url_or_query!r})`. "
-        f"If `liveJdFetched` is False and the full JD or 104 `apply_analysis` is not yet loaded, re-call "
-        f"`get_tailoring_context(job_url_or_query={job_url_or_query!r}, refresh_jd=True)`.\n"
-        f"2. Check `candidateContext.missingLocalFiles`. If `shared/evidence_bank.md` or `shared/cover_letter_voice.md` "
-        f"is missing, note it briefly and continue using the available context (never fabricate missing project facts).\n"
-        f"3. Produce TWO outputs for my review BEFORE saving anything:\n"
+        f"1. Call `get_tailoring_context(job_url_or_query={job_url_or_query!r}, refresh_jd=True, include_company_research={research_flag})` "
+        f"to load the Sheet record, candidate docs, live full JD + 104 `apply_analysis`, and company research.\n"
+        f"{research_step}"
         f"   **(A) Targeted Resume Patch (3–5 specific edits):**\n"
-        f"   - Map each bullet rewrite or section/ordering tweak directly to the JD's must-haves, `cvAction`, and "
-        f"104 `apply_analysis` top competitor skills/seniority baseline (when available).\n"
+        f"   - Map each bullet rewrite or section/ordering tweak directly to the JD's must-haves, `cvAction`, "
+        f"the company's real product/business domain, and 104 `apply_analysis` top competitor skills/seniority baseline (when available).\n"
         f"   - Show Original Wording -> Proposed Wording -> Evidence Source (`profile.md` / `evidence_bank.md`).\n"
         f"   - Ground every edit strictly in confirmed facts (distinguish individual vs team work, measured vs estimated). "
         f"Flag any unverified detail as `[NEEDS CONFIRMATION]` instead of guessing or inventing numbers.\n"
@@ -919,17 +1133,18 @@ def tailor_for_job(job_url_or_query: str) -> str:
         f"   - Match the JD language: ~180–260 Traditional Chinese chars (104-ready, avoid exceeding ~280 chars) or concise ~110–160 words English.\n"
         f"   - Model phrasing and tone closely on `cover_letter_voice.md`.\n"
         f"   - Pick ONLY the 2 most relevant achievements addressing the role's concrete technical pain points and `apply_analysis` competitor gaps; "
-        f"naturally mention the short company name (without legal suffixes like 股份有限公司) and clean core role title (without job codes/brackets) "
-        f"in the opening paragraph instead of generic 「貴職缺／此職缺」; keep sentences short and breathable (never cram 4–5 projects into one run-on sentence).\n"
+        f"naturally mention the short company name (without legal suffixes like 股份有限公司), clean core role title (without job codes/brackets), "
+        f"and **at most 1 concrete verified product/business context** from your company research (use it to connect directly to a technical pain point, "
+        f"never as generic flattery like 「久仰貴司為業界領導者」); keep sentences short and breathable (never cram 4–5 projects into one run-on sentence).\n"
         f"   - Strict De-AI & plain-text rules: ZERO sycophantic clichés (no 「深感榮幸 / 為貴司賦能 / 賦能 / 高度熱忱 / 至關重要 / "
         f"深入探討 / 不僅僅是...更是... / 作為一名熱忱的」 or 'thrilled to apply / passionate self-starter / leverage synergies'), "
         f"ZERO 4-byte emojis (🚀🎯💡💼), ZERO Markdown backticks/bold or unexplained internal codenames, and NEVER tack parenthetical "
         f"credentials/test scores like `(TOEFL ... / TOEIC ...)` or school names onto unrelated sentences (mention English or degrees only when the JD asks for them, in a natural clause).\n"
-        f"4. **PAUSE FOR MY EXPLICIT CONFIRMATION.** Show the selected `cv_version` label — strictly pick one of the exact "
+        f"{pause_num}. **PAUSE FOR MY EXPLICIT CONFIRMATION.** Show the selected `cv_version` label — strictly pick one of the exact "
         f"`Resume Tracks Available` names listed in `shared/profile.md` when defined (never invent ad-hoc names not in "
         f"`profile.md`; only use a custom tag like `v2026-12-07-company-role` if no exact tracks are listed) — "
         f"and ask whether I want to tweak anything before saving.\n"
-        f"5. ONLY AFTER I approve:\n"
+        f"{save_num}. ONLY AFTER I approve:\n"
         f"   - Call `save_tailoring_draft(company=..., role=..., cv_version=..., resume_edits_md=..., cover_letter_text=..., job_url=...)`.\n"
         f"   - Call `record_tailoring_result(job_url=..., cv_version=..., cover_letter_text=..., note_append=...)` to log "
         f"the CV version (column Y), Cover Letter (column AH), and a concise tailoring note (column V) without touching "

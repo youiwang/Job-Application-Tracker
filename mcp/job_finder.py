@@ -12,16 +12,24 @@ import html
 import json
 import random
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urlencode, urljoin
 
 import httpx
 from bs4 import BeautifulSoup
 
+from browser_manager import BrowserManager, get_active_browser_manager
 from http_104 import fetch_104_json
-from job_fetcher import USER_AGENT, _infer_work_mode, normalize_job_url, strip_html_and_compact
+from job_fetcher import (
+    USER_AGENT,
+    _infer_work_mode,
+    _normalize_104_appear_date,
+    extract_104_recruiter_activity,
+    normalize_job_url,
+    strip_html_and_compact,
+)
 
 SUPPORTED_SOURCES = (
     "104",
@@ -118,6 +126,99 @@ def _norm_company_role(company: str, role: str) -> tuple[str, str]:
     c = re.sub(r"\s+", " ", (company or "").strip().lower())
     r = re.sub(r"\s+", " ", (role or "").strip().lower())
     return (c, r)
+
+
+def _resolve_104_isnew(updated_within_days: int | None) -> str:
+    """Map an integer day window to 104's `isnew` query filter ('0', '3', '7', '14', '30')."""
+    if updated_within_days is None:
+        return ""
+    days = int(updated_within_days)
+    if days <= 0:
+        return ""
+    if days <= 1:
+        return "0"
+    if days <= 3:
+        return "3"
+    if days <= 7:
+        return "7"
+    if days <= 14:
+        return "14"
+    if days <= 30:
+        return "30"
+    return ""
+
+
+def _recruiter_activity_rank(item: dict[str, Any]) -> tuple[int, float]:
+    """Return a sort key where lower is more active: (tier, recency_hours).
+
+    Tier 0: concrete recent HR interaction (resume review / candidate reply), ordered by recencyHours.
+    Tier 1: active hiring behavior badge ('徵才行為活躍') without explicit interaction timestamp.
+    Tier 2: no recruiter activity signal.
+    """
+    act = item.get("recruiterActivity")
+    if not isinstance(act, dict):
+        return (2, 99999.0)
+    has_direct = bool(act.get("lastProcessedResume") or act.get("lastCandidateContact"))
+    if has_direct:
+        hours = act.get("recencyHours")
+        return (0, float(hours) if isinstance(hours, (int, float)) else 9999.0)
+    if act.get("activeHiringBehavior") or act.get("hasRecentActivity"):
+        return (1, 99999.0)
+    return (2, 99999.0)
+
+
+def _date_desc_key(posted_date: str) -> str:
+    """Invert a YYYY-MM-DD date string for ascending-key descending-date sorting."""
+    s = (posted_date or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return "".join(str(9 - int(ch)) if ch.isdigit() else ch for ch in s)
+    return "9999-99-99"
+
+
+def _sort_104_items(
+    items: list[dict[str, Any]],
+    *,
+    sort_by: str,
+    prioritize_active_recruiters: bool,
+) -> list[dict[str, Any]]:
+    if not items:
+        return items
+    mode = (sort_by or "date").strip().lower()
+    if mode == "activity":
+        return sorted(
+            items,
+            key=lambda it: (
+                _recruiter_activity_rank(it),
+                _date_desc_key(str(it.get("postedDate") or "")),
+            ),
+        )
+    if mode == "date" and prioritize_active_recruiters:
+        return sorted(
+            items,
+            key=lambda it: (
+                _date_desc_key(str(it.get("postedDate") or "")),
+                _recruiter_activity_rank(it),
+            ),
+        )
+    return items
+
+
+def _is_within_updated_days(posted_date: str, updated_within_days: int | None) -> bool:
+    """Filter out items with an explicit YYYY-MM-DD date older than `updated_within_days`.
+
+    Items without an ISO date (e.g. Google Careers or relative Workday labels) are kept.
+    """
+    if updated_within_days is None or int(updated_within_days) <= 0:
+        return True
+    s = (posted_date or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return True
+    try:
+        item_dt = datetime.strptime(s, "%Y-%m-%d").date()
+    except ValueError:
+        return True
+    cutoff = datetime.now().date() - timedelta(days=int(updated_within_days))
+    return item_dt >= cutoff
 
 
 def _resolve_104_area(location: str, area_104: str) -> str:
@@ -265,9 +366,11 @@ def _parse_104_items(payload: dict[str, Any], matched_keyword: str) -> list[dict
             desc_for_mode = f"{title} {item.get('description') or ''} {item.get('descSnippet') or ''}"
             work_mode = _infer_work_mode(desc_for_mode)
 
-        posted = str(item.get("appearDateDesc") or item.get("appearDate") or "").strip()
-        if re.fullmatch(r"\d{8}", posted):
-            posted = f"{posted[:4]}-{posted[4:6]}-{posted[6:8]}"
+        posted = _normalize_104_appear_date(item.get("appearDateDesc") or item.get("appearDate") or "")
+        recruiter_activity = extract_104_recruiter_activity(
+            item.get("interactionRecord"),
+            item.get("hasHrBehavior"),
+        )
 
         pc_skills = [
             str(s.get("description") or "").strip()
@@ -277,6 +380,7 @@ def _parse_104_items(payload: dict[str, Any], matched_keyword: str) -> list[dict
         raw_desc = str(item.get("description") or item.get("descSnippet") or "")
         raw_desc = raw_desc.replace("[[[", "").replace("]]]", "")
         snippet_parts = [
+            recruiter_activity["summary"],
             str(item.get("periodDesc") or "").strip(),
             f"Skills: {', '.join(pc_skills[:8])}" if pc_skills else "",
             strip_html_and_compact(raw_desc),
@@ -294,6 +398,7 @@ def _parse_104_items(payload: dict[str, Any], matched_keyword: str) -> list[dict
                 "source": "104",
                 "sourceKey": "104",
                 "postedDate": posted,
+                "recruiterActivity": recruiter_activity,
                 "snippet": snippet,
                 "matchedKeyword": matched_keyword,
             }
@@ -355,9 +460,13 @@ async def search_104(
     sort_by: str = "relevance",
     pages_per_keyword: int = 1,
     max_results: int = 15,
+    browser_manager: BrowserManager | None = None,
+    updated_within_days: int | None = None,
+    prioritize_active_recruiters: bool = True,
 ) -> list[dict[str, Any]]:
     area_code = _resolve_104_area(location, area_104)
-    order_code = "16" if sort_by == "date" else "15"
+    isnew_code = _resolve_104_isnew(updated_within_days)
+    order_code = "16" if sort_by in ("date", "activity") else "15"
     endpoint = "https://www.104.com.tw/jobs/search/api/jobs"
 
     collected: list[dict[str, Any]] = []
@@ -365,7 +474,12 @@ async def search_104(
     request_count = 0
 
     for kw in _dedupe_keywords(keywords):
-        referer = f"https://www.104.com.tw/jobs/search/?keyword={quote(kw)}"
+        referer_params: dict[str, str] = {"keyword": kw}
+        if isnew_code:
+            referer_params["isnew"] = isnew_code
+        if area_code:
+            referer_params["area"] = area_code
+        referer = f"https://www.104.com.tw/jobs/search/?{urlencode(referer_params)}"
         for page in range(1, max(1, pages_per_keyword) + 1):
             if request_count > 0:
                 lo_d, hi_d = SEARCH_104_DELAY_RANGE
@@ -384,6 +498,8 @@ async def search_104(
             }
             if area_code:
                 params["area"] = area_code
+            if isnew_code:
+                params["isnew"] = isnew_code
 
             fetch_res = await fetch_104_json(
                 endpoint,
@@ -393,10 +509,15 @@ async def search_104(
                 timeout=12.0,
                 max_retries=2,
                 total_timeout=25.0,
+                browser_manager=browser_manager,
             )
             if not fetch_res.ok:
                 if collected and fetch_res.status_code in (403, 429):
-                    return collected
+                    return _sort_104_items(
+                        collected,
+                        sort_by=sort_by,
+                        prioritize_active_recruiters=prioritize_active_recruiters,
+                    )
                 raise RuntimeError(fetch_res.error or f"104 search failed (HTTP {fetch_res.status_code})")
             payload = fetch_res.data
             parsed_items = _parse_104_items(payload, kw) if isinstance(payload, dict) else []
@@ -408,12 +529,20 @@ async def search_104(
                 seen_urls.add(norm)
                 collected.append(item)
                 if len(collected) >= max_results:
-                    return collected
+                    return _sort_104_items(
+                        collected,
+                        sort_by=sort_by,
+                        prioritize_active_recruiters=prioritize_active_recruiters,
+                    )
 
             if not parsed_items:
                 break
 
-    return collected
+    return _sort_104_items(
+        collected,
+        sort_by=sort_by,
+        prioritize_active_recruiters=prioritize_active_recruiters,
+    )
 
 
 def _normalize_greenhouse_boards(boards: list[Any] | None) -> list[dict[str, str]]:
@@ -1144,6 +1273,7 @@ async def search_cake(
     cake_locations: list[str] | None = None,
     pages_per_keyword: int = 1,
     max_results: int = 15,
+    browser_manager: BrowserManager | None = None,
 ) -> list[dict[str, Any]]:
     headers = {
         "User-Agent": USER_AGENT,
@@ -1152,6 +1282,7 @@ async def search_cake(
     locs = [x.strip() for x in (cake_locations or []) if isinstance(x, str) and x.strip()]
     collected: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
+    active_browser = browser_manager if browser_manager is not None else get_active_browser_manager()
 
     for kw in keywords:
         for page in range(1, max(1, pages_per_keyword) + 1):
@@ -1159,14 +1290,30 @@ async def search_cake(
             for loc in locs:
                 params.append(("location_list[]", loc))
             res = await client.get("https://www.cake.me/jobs", params=params, headers=headers)
+            html_text = ""
             if res.status_code == 403 and (
                 res.headers.get("cf-mitigated") == "challenge" or "Just a moment..." in res.text
             ):
-                raise RuntimeError(
-                    "Cake (cake.me) is gated by a Cloudflare browser verification challenge and cannot be queried over bare HTTP."
-                )
-            res.raise_for_status()
-            parsed = _extract_cake_jobs_from_html(res.text, kw, location)
+                if active_browser is not None:
+                    cake_url = f"https://www.cake.me/jobs?{urlencode(params)}"
+                    page_res = await active_browser.fetch_page(cake_url, scroll=True)
+                    if not page_res.ok:
+                        if collected:
+                            return collected
+                        raise RuntimeError(
+                            page_res.error
+                            or "Cake (cake.me) blocked Playwright request with verification challenge."
+                        )
+                    html_text = page_res.html
+                else:
+                    raise RuntimeError(
+                        "Cake (cake.me) is gated by a Cloudflare browser verification challenge and cannot be queried over bare HTTP."
+                    )
+            else:
+                res.raise_for_status()
+                html_text = res.text
+
+            parsed = _extract_cake_jobs_from_html(html_text, kw, location)
             for item in parsed:
                 norm = normalize_job_url(item["link"])
                 if norm in seen_urls:
@@ -1191,6 +1338,9 @@ def _merge_and_filter_results(
     exclude_companies: list[str] | None = None,
     tracked_jobs: list[dict[str, Any]] | None = None,
     exclude_tracked: bool = True,
+    updated_within_days: int | None = None,
+    sort_by: str = "date",
+    prioritize_active_recruiters: bool = True,
 ) -> dict[str, Any]:
     tracked_urls: set[str] = set()
     tracked_pairs: dict[tuple[str, str], str] = {}
@@ -1213,6 +1363,7 @@ def _merge_and_filter_results(
     skipped_excluded = 0
     skipped_tracked = 0
     skipped_duplicate = 0
+    skipped_stale = 0
 
     ex_titles = exclude_title_keywords or []
     ex_companies = exclude_companies or []
@@ -1236,6 +1387,10 @@ def _merge_and_filter_results(
                 skipped_excluded += 1
                 continue
 
+            if not _is_within_updated_days(str(item.get("postedDate") or ""), updated_within_days):
+                skipped_stale += 1
+                continue
+
             if (norm_url and norm_url in seen_urls) or (pair[0] and pair[1] and pair in seen_pairs):
                 skipped_duplicate += 1
                 continue
@@ -1256,7 +1411,10 @@ def _merge_and_filter_results(
                 enriched["trackedStatus"] = tracked_url_status.get(norm_url) or tracked_pairs.get(pair) or ""
             merged.append(enriched)
 
-    return {
+    if sort_by == "activity":
+        merged = _sort_104_items(merged, sort_by="activity", prioritize_active_recruiters=True)
+
+    result: dict[str, Any] = {
         "ok": True,
         "keywords": clean_keywords,
         "sourcesRequested": norm_sources,
@@ -1269,6 +1427,12 @@ def _merge_and_filter_results(
         "errors": errors,
         "jobs": merged,
     }
+    if updated_within_days is not None and int(updated_within_days) > 0:
+        result["updatedWithinDays"] = int(updated_within_days)
+        result["skippedStale"] = skipped_stale
+    if prioritize_active_recruiters:
+        result["prioritizeActiveRecruiters"] = True
+    return result
 
 
 async def find_jobs_across_sources(
@@ -1287,6 +1451,9 @@ async def find_jobs_across_sources(
     exclude_companies: list[str] | None = None,
     tracked_jobs: list[dict[str, Any]] | None = None,
     exclude_tracked: bool = True,
+    browser_manager: BrowserManager | None = None,
+    updated_within_days: int | None = None,
+    prioritize_active_recruiters: bool = True,
 ) -> dict[str, Any]:
     """Run concurrent searches across all requested sources, then filter and deduplicate."""
     clean_keywords = [k.strip() for k in keywords if k and k.strip()]
@@ -1309,6 +1476,9 @@ async def find_jobs_across_sources(
                     sort_by=sort_by,
                     pages_per_keyword=pages_per_keyword,
                     max_results=max_results_per_source,
+                    browser_manager=browser_manager,
+                    updated_within_days=updated_within_days,
+                    prioritize_active_recruiters=prioritize_active_recruiters,
                 )
             elif src == "greenhouse":
                 tasks[src] = search_greenhouse(
@@ -1351,6 +1521,7 @@ async def find_jobs_across_sources(
                     cake_locations=cake_locations,
                     pages_per_keyword=pages_per_keyword,
                     max_results=max_results_per_source,
+                    browser_manager=browser_manager,
                 )
 
         source_keys = list(tasks.keys())
@@ -1366,4 +1537,7 @@ async def find_jobs_across_sources(
         exclude_companies=exclude_companies,
         tracked_jobs=tracked_jobs,
         exclude_tracked=exclude_tracked,
+        updated_within_days=updated_within_days,
+        sort_by=sort_by,
+        prioritize_active_recruiters=prioritize_active_recruiters,
     )

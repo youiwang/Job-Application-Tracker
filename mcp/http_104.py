@@ -14,8 +14,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
+
+from browser_manager import BrowserManager, get_active_browser_manager
 
 BASE_104 = "https://www.104.com.tw"
 
@@ -79,6 +82,7 @@ class Fetch104Result:
     error: str | None = None
     attempts: int = 1
     warmed_up: bool = False
+    via: str = "httpx"
 
 
 class _Session104State:
@@ -223,6 +227,45 @@ async def _warmup_104_session(
             return False
 
 
+async def _fallback_104_via_browser(
+    browser_manager: BrowserManager,
+    url: str,
+    referer: str,
+    *,
+    params: dict[str, Any] | None = None,
+    timeout_ms: int = 20000,
+    attempts: int = 1,
+    warmed_up: bool = False,
+) -> Fetch104Result:
+    """Fallback to the shared Playwright Persistent Context when bare httpx is blocked (403)."""
+    parsed_path = urlparse(url).path or url
+    res = await browser_manager.fetch_api_json(
+        url,
+        referer=referer,
+        params=params,
+        warmup_page_url=referer or f"{BASE_104}/",
+        intercept_pattern=parsed_path,
+        timeout_ms=timeout_ms,
+    )
+    if res.ok:
+        return Fetch104Result(
+            ok=True,
+            status_code=res.status_code or 200,
+            data=res.data,
+            attempts=attempts + 1,
+            warmed_up=True,
+            via=res.via or "playwright",
+        )
+    return Fetch104Result(
+        ok=False,
+        status_code=res.status_code,
+        error=res.error or "Playwright 104 fallback failed",
+        attempts=attempts + 1,
+        warmed_up=warmed_up,
+        via=res.via or "playwright",
+    )
+
+
 async def fetch_104_json(
     url: str,
     referer: str,
@@ -232,8 +275,27 @@ async def fetch_104_json(
     timeout: float | httpx.Timeout | None = None,
     max_retries: int = 2,
     total_timeout: float = 25.0,
+    browser_manager: BrowserManager | None = None,
+    use_browser: bool = False,
 ) -> Fetch104Result:
-    """Fetch a 104 JSON endpoint using the shared session, concurrency cap, jitter, and guarded 403 warmup."""
+    """Fetch a 104 JSON endpoint using the shared session, concurrency cap, jitter, and guarded 403 warmup.
+
+    When an active Playwright `BrowserManager` is available (via MCP lifespan or explicitly passed):
+    - If `use_browser=True`, queries directly through the persistent browser context.
+    - Otherwise tries fast `httpx` first and automatically falls back to Playwright on persistent HTTP 403.
+    """
+    active_browser = browser_manager if browser_manager is not None else get_active_browser_manager()
+    if use_browser and active_browser is not None:
+        return await _fallback_104_via_browser(
+            active_browser,
+            url,
+            referer,
+            params=params,
+            timeout_ms=int(max(5.0, total_timeout) * 1000),
+            attempts=0,
+            warmed_up=False,
+        )
+
     session = get_104_session()
     active_client = client if client is not None else session.client
     headers = build_104_json_headers(referer)
@@ -354,6 +416,16 @@ async def fetch_104_json(
                 if backoff > 0:
                     await asyncio.sleep(backoff)
                 continue
+            if active_browser is not None:
+                return await _fallback_104_via_browser(
+                    active_browser,
+                    url,
+                    referer,
+                    params=params,
+                    timeout_ms=20000,
+                    attempts=attempt + 1,
+                    warmed_up=warmed_up,
+                )
             return Fetch104Result(
                 ok=False,
                 status_code=403,
