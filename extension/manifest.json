@@ -11,6 +11,7 @@
     "https://job-boards.eu.greenhouse.io/*",
     "https://boards.greenhouse.io/*",
     "https://www.linkedin.com/*",
+    "https://linkedin.com/*",
     "https://script.google.com/*",
     "https://script.googleusercontent.com/*",
     "https://generativelanguage.googleapis.com/*"
@@ -34,7 +35,8 @@
         "https://job-boards.greenhouse.io/*",
         "https://job-boards.eu.greenhouse.io/*",
         "https://boards.greenhouse.io/*",
-        "https://www.linkedin.com/jobs/*"
+        "https://www.linkedin.com/*",
+        "https://linkedin.com/*"
       ],
       "js": ["content.js"],
       "run_at": "document_idle"

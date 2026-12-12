@@ -1024,23 +1024,109 @@ function getLinkedInCanonicalUrl() {
   return window.location.href.split("?")[0].replace(/\/+$/, "");
 }
 
+const LINKEDIN_ABOUT_HEADING_RE =
+  /^(about the job|about this job|job description|關於該職缺|關於這份職缺|職缺說明)$/i;
+
+const LINKEDIN_APPLY_SAVE_BTN_RE =
+  /^(?:一鍵應徵|應徵|已應徵|儲存|已儲存|easy apply|apply|applied|save|saved)$/i;
+
+function findLinkedInAboutHeading(scope) {
+  const root = scope || document;
+  for (const el of root.querySelectorAll("h2, h3, h4, p, span")) {
+    if (el.children.length > 0) continue;
+    const t = (el.textContent || "").replace(/\s+/g, " ").trim();
+    if (LINKEDIN_ABOUT_HEADING_RE.test(t)) {
+      return el;
+    }
+  }
+  return null;
+}
+
+function findLinkedInActionBar(scope) {
+  const root = scope || document;
+  const candidates = [...root.querySelectorAll("button, a")];
+  for (const el of candidates) {
+    if (el.id === "jts-trigger-btn") continue;
+    if (el.closest("header, nav, .msg-overlay-list-bubble")) continue;
+    const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+    if (!/^(?:儲存|已儲存|save|saved)$/i.test(text)) continue;
+    const parent = el.parentElement;
+    if (!parent) continue;
+    // Confirm an Apply / Easy Apply button lives in the same action bar (parent or grandparent)
+    const bar =
+      parent.querySelector('a, button') &&
+      [parent, parent.parentElement].find((container) => {
+        if (!container) return false;
+        const buttons = [...container.querySelectorAll("button, a")];
+        if (buttons.length > 10) return false;
+        return buttons.some((b) =>
+          /^(?:一鍵應徵|應徵|easy apply|apply)$/i.test(
+            (b.innerText || b.textContent || "").replace(/\s+/g, " ").trim(),
+          ),
+        );
+      });
+    if (bar) {
+      return { bar, saveBtn: el };
+    }
+  }
+  return null;
+}
+
 function getLinkedInDetailRoot() {
-  return (
+  const direct =
     document.querySelector(".jobs-search__job-details--wrapper") ||
     document.querySelector(".jobs-search__job-details") ||
     document.querySelector(".scaffold-layout__detail") ||
     document.querySelector(".jobs-details__main-content") ||
     document.querySelector('[data-view-name="job-detail-page"]') ||
-    document.querySelector('[data-view-name="job-details"]') ||
-    document.querySelector("main") ||
-    document.body
-  );
+    document.querySelector('[data-view-name="job-details"]');
+  if (direct) return direct;
+
+  // LinkedIn 2026 SDUI (/jobs/search-results/?currentJobId=...):
+  // Locate the right-hand scrollable detail pane via the Apply/Save bar or "關於該職缺" heading
+  // so we never accidentally read titles/companies from the left-hand job list.
+  const anchor =
+    findLinkedInActionBar(document)?.bar ||
+    findLinkedInAboutHeading(document) ||
+    document.querySelector('[data-testid="expandable-text-box"]') ||
+    document.querySelector('[data-view-name="job-details-about-job"]');
+
+  if (anchor) {
+    let node = anchor.parentElement;
+    let bestScrollable = null;
+    let bestSplitPane = null;
+    while (node && node !== document.body && node !== document.documentElement) {
+      const style = window.getComputedStyle(node);
+      const isScrollable =
+        /(auto|scroll)/.test(style.overflowY || "") &&
+        node.clientWidth >= 320 &&
+        node.clientWidth <= window.innerWidth * 0.85;
+      if (isScrollable && !bestScrollable) {
+        bestScrollable = node;
+      }
+      if (
+        node.parentElement &&
+        node.parentElement.children.length >= 2 &&
+        node.clientWidth >= 320 &&
+        node.clientWidth <= window.innerWidth * 0.78 &&
+        (node.innerText || "").length >= 120
+      ) {
+        bestSplitPane = node;
+      }
+      node = node.parentElement;
+    }
+    if (bestScrollable) return bestScrollable;
+    if (bestSplitPane) return bestSplitPane;
+  }
+
+  return document.querySelector("main") || document.body;
 }
 
 function extractLinkedInRole(root, jsonLd) {
   const genericHeading =
-    /^(jobs|job details|about the job|about this job|similar jobs|recommended jobs|top job picks|linkedin|關於這份職缺|相似職缺)$/i;
+    /^(jobs|job details|about the job|about this job|similar jobs|recommended jobs|top job picks|top job picks for you|jobs based on your profile|linkedin|關於該職缺|關於這份職缺|相似職缺|符合您個人檔案的職缺|為您精選|推薦職缺|認識徵才團隊|您可以聯絡這些會員|訊息)$/i;
   const scope = root || document;
+  const jobId = getLinkedInJobId();
   const selectors = [
     ".job-details-jobs-unified-top-card__job-title h1",
     ".job-details-jobs-unified-top-card__job-title a",
@@ -1050,14 +1136,56 @@ function extractLinkedInRole(root, jsonLd) {
     "h1.top-card-layout__title",
     ".topcard__title",
     '[data-testid="job-title"]',
+    ...(jobId ? [`a[href*="/jobs/view/${jobId}"]`] : []),
     "h1",
+    "h2",
   ];
 
   for (const sel of selectors) {
     const el = scope.querySelector(sel);
-    const text = (el?.innerText || "").replace(/\s+/g, " ").trim();
-    if (text && !genericHeading.test(text)) {
+    if (!el) continue;
+    if (el.closest("#job-details, .jobs-description")) continue;
+    const text = (el.innerText || "").replace(/\s+/g, " ").trim();
+    if (text && text.length >= 2 && text.length <= 140 && !genericHeading.test(text)) {
       return text;
+    }
+  }
+
+  // LinkedIn 2026 SDUI fallback: find the title line right above the "location · time ago · applicants"
+  // metadata line inside the detail pane (often rendered as <p> or <span> instead of <h1>).
+  const actionInfo = findLinkedInActionBar(scope);
+  if (actionInfo?.bar) {
+    let topBlock = actionInfo.bar.parentElement;
+    let depth = 0;
+    while (topBlock && topBlock !== scope && topBlock !== document.body && depth < 5) {
+      const txt = (topBlock.innerText || "").trim();
+      if (txt.length >= 30 && txt.length <= 1600 && /[·•・∙]/.test(txt)) {
+        break;
+      }
+      topBlock = topBlock.parentElement;
+      depth++;
+    }
+    if (topBlock) {
+      const timeOrApplicantRe =
+        /(\d+\s*(?:second|minute|hour|day|week|month|year)s?\s*ago|reposted|\d+\s*(?:applicant|people\s+clicked)|\d+\s*(?:秒|分鐘|小時|天|週|個月|年)前|位會員|按下了)/i;
+      const lines = (topBlock.innerText || "")
+        .split(/\n+/)
+        .map((l) => l.replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+      const metaIdx = lines.findIndex((l) => timeOrApplicantRe.test(l));
+      if (metaIdx > 0) {
+        for (let i = metaIdx - 1; i >= 0; i--) {
+          const cand = lines[i];
+          if (
+            cand.length >= 2 &&
+            cand.length <= 140 &&
+            !genericHeading.test(cand) &&
+            !LINKEDIN_APPLY_SAVE_BTN_RE.test(cand)
+          ) {
+            return cand;
+          }
+        }
+      }
     }
   }
 
@@ -1359,6 +1487,30 @@ function extractLinkedInSalary(insights, jsonLd) {
   return "";
 }
 
+function extractLinkedInAboutSectionText(scope) {
+  const heading = findLinkedInAboutHeading(scope);
+  if (!heading) return "";
+  // Check sibling or walk up 1-3 wrappers in case LinkedIn wraps the heading in its own div
+  let node = heading;
+  for (let depth = 0; depth < 4 && node && node !== scope && node !== document.body; depth++) {
+    const nextText = (node.nextElementSibling?.innerText || "").trim();
+    if (nextText.length > 40 && nextText.length < 30000) {
+      return nextText;
+    }
+    const parent = node.parentElement;
+    if (parent && parent !== scope && parent !== document.body) {
+      const parentText = (parent.innerText || "")
+        .replace(/^(?:about the job|about this job|job description|關於該職缺|關於這份職缺|職缺說明)\s*\n+/i, "")
+        .trim();
+      if (parentText.length > 60 && parentText.length < 30000) {
+        return parentText;
+      }
+    }
+    node = parent;
+  }
+  return "";
+}
+
 function hasLinkedInDescription(root) {
   const scope = root || document;
   const direct =
@@ -1371,13 +1523,7 @@ function hasLinkedInDescription(root) {
     scope.querySelector('[data-view-name="job-details-about-job"]');
   if ((direct?.textContent?.trim().length || 0) > 40) return true;
 
-  const headings = [...scope.querySelectorAll("h2, h3")];
-  const aboutHeading = headings.find((h) =>
-    /^(about the job|about this job|job description|關於該職缺|關於這份職缺|職缺說明)$/i.test(
-      (h.textContent || "").trim(),
-    ),
-  );
-  if ((aboutHeading?.parentElement?.textContent?.trim().length || 0) > 60) {
+  if (extractLinkedInAboutSectionText(scope).length > 40) {
     return true;
   }
 
@@ -1410,16 +1556,8 @@ function extractLinkedInDescription(root, jsonLd) {
     if (text.length > 40) return text;
   }
 
-  const headings = [...scope.querySelectorAll("h2, h3")];
-  const aboutHeading = headings.find((h) =>
-    /^(about the job|about this job|job description|關於該職缺|關於這份職缺|職缺說明)$/i.test(
-      (h.innerText || "").trim(),
-    ),
-  );
-  if (aboutHeading && aboutHeading.parentElement) {
-    const sectionText = (aboutHeading.parentElement.innerText || "").trim();
-    if (sectionText.length > 40) return sectionText;
-  }
+  const aboutText = extractLinkedInAboutSectionText(scope);
+  if (aboutText.length > 40) return aboutText;
 
   if (typeof jsonLd?.description === "string" && jsonLd.description.trim()) {
     const tmp = document.createElement("div");
@@ -1591,12 +1729,19 @@ function injectButton(labelText, isSaved, customBg, customOnClick) {
   });
   btn.onclick = customOnClick || (() => openDrawer());
 
-  // Try placing beside 104's apply/Quick Mock buttons; fallback to fixed bottom-right pill
+  // Try placing beside 104's apply/Quick Mock buttons or LinkedIn's Apply/Save bar; fallback to fixed bottom-right pill
   const applyBtn = document.querySelector(
     'button[data-gtm-head="應徵"], .job-header__btn button',
   );
+  const linkedInBar =
+    isLinkedInPage() && !customOnClick
+      ? findLinkedInActionBar(getLinkedInDetailRoot())?.bar
+      : null;
+
   if (applyBtn && applyBtn.parentElement && !customOnClick) {
     applyBtn.parentElement.appendChild(btn);
+  } else if (linkedInBar) {
+    linkedInBar.appendChild(btn);
   } else {
     Object.assign(btn.style, {
       position: "fixed",
@@ -2352,7 +2497,9 @@ function getCurrentJobReadyKey() {
       }
     }
     const role = extractLinkedInRole(root, null);
-    if (role && hasLinkedInDescription(root)) {
+    const hasActionOrDesc =
+      hasLinkedInDescription(root) || Boolean(findLinkedInActionBar(root));
+    if (role && hasActionOrDesc) {
       return `${getLinkedInCanonicalUrl()}::${role}`;
     }
     return null;
@@ -5750,7 +5897,9 @@ setInterval(async () => {
     const nextCanonicalNorm = normalizeJobUrl(
       is104JobPage()
         ? get104CanonicalJobUrl()
-        : location.href.split("?")[0].split("#")[0].replace(/\/+$/, ""),
+        : isLinkedInPage()
+          ? getLinkedInCanonicalUrl()
+          : location.href.split("?")[0].split("#")[0].replace(/\/+$/, ""),
     );
     const sameUrlAlreadyLoaded =
       prevJobKey === null &&
