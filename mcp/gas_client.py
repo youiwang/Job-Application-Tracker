@@ -47,13 +47,19 @@ class AppsScriptClient:
         self._config = config
         self._timeout = timeout
 
-    async def list_jobs(self, include_details: bool = False) -> dict[str, Any]:
+    async def list_jobs(
+        self,
+        include_details: bool = False,
+        sheet_name: str = "",
+    ) -> dict[str, Any]:
         params = {
             "token": self._config.secret_token,
             "action": "list",
         }
         if include_details:
             params["includeDetails"] = "1"
+        if sheet_name and sheet_name.strip():
+            params["sheetName"] = sheet_name.strip()
 
         async with httpx.AsyncClient(follow_redirects=True, timeout=self._timeout) as client:
             res = await client.get(self._config.apps_script_url, params=params)
@@ -64,6 +70,7 @@ class AppsScriptClient:
         url: str = "",
         company: str = "",
         role: str = "",
+        sheet_name: str = "",
     ) -> dict[str, Any]:
         params = {
             "token": self._config.secret_token,
@@ -71,17 +78,25 @@ class AppsScriptClient:
             "company": company or "",
             "role": role or "",
         }
+        if sheet_name and sheet_name.strip():
+            params["sheetName"] = sheet_name.strip()
         async with httpx.AsyncClient(follow_redirects=True, timeout=self._timeout) as client:
             res = await client.get(self._config.apps_script_url, params=params)
         return _parse_gas_response(res)
 
-    async def save_job(self, record: dict[str, Any]) -> dict[str, Any]:
+    async def save_job(
+        self,
+        record: dict[str, Any],
+        sheet_name: str = "",
+    ) -> dict[str, Any]:
         # Omit None fields (e.g. optional coverLetter / cvVersion) so Apps Script preserves existing cells.
         clean_record = {k: v for k, v in record.items() if v is not None}
-        payload = {
+        payload: dict[str, Any] = {
             "token": self._config.secret_token,
             "record": clean_record,
         }
+        if sheet_name and sheet_name.strip():
+            payload["sheetName"] = sheet_name.strip()
         async with httpx.AsyncClient(follow_redirects=True, timeout=self._timeout) as client:
             res = await client.post(
                 self._config.apps_script_url,
@@ -90,14 +105,20 @@ class AppsScriptClient:
             )
         return _parse_gas_response(res)
 
-    async def batch_upsert_jobs(self, records: list[dict[str, Any]]) -> dict[str, Any]:
+    async def batch_upsert_jobs(
+        self,
+        records: list[dict[str, Any]],
+        sheet_name: str = "",
+    ) -> dict[str, Any]:
         # Strip None values per record so optional columns like cvVersion and coverLetter (AH) are preserved when omitted.
         clean_records = [{k: v for k, v in rec.items() if v is not None} for rec in records]
-        payload = {
+        payload: dict[str, Any] = {
             "token": self._config.secret_token,
             "action": "batchUpsert",
             "records": clean_records,
         }
+        if sheet_name and sheet_name.strip():
+            payload["sheetName"] = sheet_name.strip()
         async with httpx.AsyncClient(follow_redirects=True, timeout=120.0) as client:
             res = await client.post(
                 self._config.apps_script_url,
@@ -106,13 +127,60 @@ class AppsScriptClient:
             )
         return _parse_gas_response(res)
 
-    async def batch_update_status(self, updates: list[dict[str, Any]]) -> dict[str, Any]:
-        payload = {
+    async def batch_update_status(
+        self,
+        updates: list[dict[str, Any]],
+        sheet_name: str = "",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "token": self._config.secret_token,
             "action": "batchStatus",
             "updates": updates,
         }
+        if sheet_name and sheet_name.strip():
+            payload["sheetName"] = sheet_name.strip()
         async with httpx.AsyncClient(follow_redirects=True, timeout=90.0) as client:
+            res = await client.post(
+                self._config.apps_script_url,
+                content=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "text/plain;charset=utf-8"},
+            )
+        return _parse_gas_response(res)
+
+    async def mark_applied(
+        self,
+        *,
+        link: str = "",
+        company: str = "",
+        role: str = "",
+        status: str = "Applied",
+        applied_date: str = "",
+        cv_version: str = "",
+        cover_letter: str = "",
+        row_index: int | None = None,
+        last_synced: str = "",
+        sheet_name: str = "",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "token": self._config.secret_token,
+            "action": "markApplied",
+            "link": (link or "").strip(),
+            "company": (company or "").strip(),
+            "role": (role or "").strip(),
+            "status": (status or "Applied").strip(),
+            "appliedDate": (applied_date or "").strip(),
+            "cvVersion": (cv_version or "").strip(),
+        }
+        if cover_letter and cover_letter.strip():
+            payload["coverLetter"] = cover_letter.strip()
+        if row_index is not None:
+            payload["rowIndex"] = int(row_index)
+        if last_synced and last_synced.strip():
+            payload["lastSynced"] = last_synced.strip()
+        if sheet_name and sheet_name.strip():
+            payload["sheetName"] = sheet_name.strip()
+
+        async with httpx.AsyncClient(follow_redirects=True, timeout=self._timeout) as client:
             res = await client.post(
                 self._config.apps_script_url,
                 content=json.dumps(payload, ensure_ascii=False).encode("utf-8"),

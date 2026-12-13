@@ -69,3 +69,4 @@ Score `scoreComp`, `scoreTech`, `scoreLoc`, `scoreCult` as integers `1–5`, and
   [隱藏紅旗] 條列 1–3 項關鍵職涯、薪資帶或工作內容風險。
   [亮點與破局] 核心優勢、薪資預估理由，以及面試或談薪的破局策略。
   ```
+- `postingFreshness` *(optional, AI 欄 `更新/活躍度`)*: 單一參考欄位，合併記錄職缺更新日與 HR 活躍訊號（依各平台格式彈性填入，例如 104：`2026-12-10｜2 天內聯絡過求職者｜徵才行為活躍`、Yourator：`一週內更新`、Workday：`Posted Yesterday`、Greenhouse/Ashore：`2026-12-11`）

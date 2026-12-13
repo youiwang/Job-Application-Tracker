@@ -552,6 +552,385 @@ function isGoogleCareersPage() {
   );
 }
 
+function isYouratorPage() {
+  const host = window.location.hostname.toLowerCase();
+  return host === "www.yourator.co" || host === "yourator.co";
+}
+
+function parseYouratorJobUrl(url) {
+  if (!url) return null;
+  try {
+    const u = new URL(url, window.location.origin);
+    const host = u.hostname.toLowerCase();
+    if (host !== "www.yourator.co" && host !== "yourator.co") return null;
+    const m = u.pathname.match(
+      /^\/companies\/([^/?#]+)\/jobs\/(\d+)(?:\/([^/?#]+))?\/?$/i,
+    );
+    if (!m) return null;
+    const companySlug = m[1];
+    const jobId = m[2];
+    const subPath = (m[3] || "").toLowerCase();
+    return {
+      companySlug,
+      jobId,
+      subPath,
+      canonicalUrl: `https://www.yourator.co/companies/${companySlug}/jobs/${jobId}`,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function extractYouratorJobIdFromUrl(url) {
+  return parseYouratorJobUrl(url)?.jobId || "";
+}
+
+function getYouratorCanonicalJobUrl(url = window.location.href) {
+  const parsed = parseYouratorJobUrl(url);
+  if (parsed) return parsed.canonicalUrl;
+  const canonicalLink = document
+    .querySelector('link[rel="canonical"]')
+    ?.getAttribute("href");
+  const fromCanonical = parseYouratorJobUrl(canonicalLink || "");
+  if (fromCanonical) return fromCanonical.canonicalUrl;
+  return String(url || window.location.href)
+    .split("?")[0]
+    .split("#")[0]
+    .replace(/\/+$/, "");
+}
+
+function isYouratorCheckResumePage() {
+  if (!isYouratorPage()) return false;
+  const parsed = parseYouratorJobUrl(window.location.href);
+  return Boolean(parsed && parsed.subPath === "check_resume");
+}
+
+function isYouratorJobPage() {
+  if (!isYouratorPage()) return false;
+  const parsed = parseYouratorJobUrl(window.location.href);
+  return Boolean(parsed && !parsed.subPath);
+}
+
+function isYouratorClosedPage() {
+  if (!isYouratorJobPage()) return false;
+  const applyBtn = document.querySelector(".basic-info .apply-button");
+  if (applyBtn) {
+    const btnText = (applyBtn.innerText || applyBtn.textContent || "")
+      .replace(/\s+/g, "")
+      .trim();
+    const isDisabled =
+      Boolean(applyBtn.disabled) ||
+      applyBtn.getAttribute("aria-disabled") === "true" ||
+      applyBtn.classList.contains("disabled") ||
+      applyBtn.classList.contains("is-disabled");
+    if (
+      !isDisabled &&
+      /^(?:立即應徵|已應徵|已投遞|再次應徵)$/.test(btnText)
+    ) {
+      return false;
+    }
+    if (/已關閉|停止招募|已下架|職缺已結束/.test(btnText)) {
+      return true;
+    }
+  }
+  const basicInfo = document.querySelector(".basic-info");
+  const headerText = (basicInfo?.innerText || "").trim();
+  if (
+    /此職缺已關閉|職缺已關閉|該職缺已關閉|職缺已下架|目前已停止招募|已停止徵才/.test(
+      headerText,
+    )
+  ) {
+    return true;
+  }
+  if (!document.querySelector("h1")) {
+    const bodyText = (document.body?.innerText || "").slice(0, 1200);
+    if (
+      /此職缺已關閉|職缺已關閉|職缺已下架|找不到您要的職缺|此頁面不存在/.test(
+        bodyText,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const JTS_YOURATOR_JOB_CACHE_PREFIX = "jtsYouratorJobCache:";
+
+function saveYouratorJobPageCache(scraped) {
+  const jobId = extractYouratorJobIdFromUrl(scraped?.link || "");
+  if (!jobId) return;
+  try {
+    sessionStorage.setItem(
+      `${JTS_YOURATOR_JOB_CACHE_PREFIX}${jobId}`,
+      JSON.stringify({
+        link: scraped.link || "",
+        company: scraped.company || "",
+        role: scraped.role || "",
+        location: scraped.location || "",
+        rawSalary: scraped.rawSalary || "",
+        workMode: scraped.workMode || "Onsite",
+        region: scraped.region || "TW",
+        visa: scraped.visa || "Local (TW)",
+        jdText: String(scraped.jdText || "").slice(0, 8000),
+        cachedAt: Date.now(),
+      }),
+    );
+  } catch (_) {}
+}
+
+function loadYouratorJobPageCache(jobId) {
+  if (!jobId) return null;
+  try {
+    const raw = sessionStorage.getItem(
+      `${JTS_YOURATOR_JOB_CACHE_PREFIX}${jobId}`,
+    );
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.cachedAt || Date.now() - parsed.cachedAt > 60 * 60 * 1000) {
+      return null;
+    }
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function extractYouratorRole(jsonLd) {
+  const selectors = [
+    ".basic-info__title h1",
+    "section.basic-info h1",
+    "h1",
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector(sel);
+    const text = (el?.innerText || "").replace(/\s+/g, " ").trim();
+    if (text && text.length <= 200) return text;
+  }
+  if (typeof jsonLd?.title === "string" && jsonLd.title.trim()) {
+    return jsonLd.title.trim();
+  }
+  const titleMatch = (document.title || "").match(
+    /^(.+?)\s+-\s+[^｜|]+(?:｜|\|)\s*Yourator/i,
+  );
+  if (titleMatch) return titleMatch[1].trim();
+  return "";
+}
+
+function extractYouratorCompany(jsonLd) {
+  const selectors = [
+    ".basic-info__title--subtitle h4 a",
+    ".basic-info__title--subtitle a[href^='/companies/']",
+    ".basic-info a[href^='/companies/']",
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector(sel);
+    if (!el) continue;
+    const href = el.getAttribute("href") || "";
+    if (/\/jobs\//i.test(href)) continue;
+    const text = (el.innerText || "").replace(/\s+/g, " ").trim();
+    if (text) return text;
+  }
+  const orgName = jsonLd?.hiringOrganization?.name;
+  if (typeof orgName === "string" && orgName.trim()) {
+    return orgName.trim();
+  }
+  const titleMatch = (document.title || "").match(
+    /^.+?\s+-\s+([^｜|]+?)(?:｜|\|)\s*Yourator/i,
+  );
+  if (titleMatch) return titleMatch[1].trim();
+  return "";
+}
+
+function extractYouratorLocation(jsonLd) {
+  const parts = [];
+  const seen = new Set();
+  for (const el of document.querySelectorAll(
+    ".basic-info__icon--location .basic-info__address",
+  )) {
+    const text = (el.innerText || "").replace(/\s+/g, " ").trim();
+    if (text && !seen.has(text)) {
+      seen.add(text);
+      parts.push(text);
+    }
+  }
+  if (parts.length > 0) {
+    return parts.join(" · ");
+  }
+
+  const jobLoc = jsonLd?.jobLocation;
+  const locList = Array.isArray(jobLoc) ? jobLoc : jobLoc ? [jobLoc] : [];
+  const jsonLocations = locList
+    .map((loc) => {
+      if (typeof loc === "string") return loc.trim();
+      const addr = loc?.address;
+      if (typeof addr === "string") return addr.trim();
+      if (addr && typeof addr === "object") {
+        const city = [addr.addressCountry, addr.addressLocality]
+          .filter(Boolean)
+          .join(" ")
+          .trim();
+        const street = String(addr.streetAddress || "").trim();
+        return [city, street].filter(Boolean).join(" · ").trim();
+      }
+      return (loc?.name || "").trim();
+    })
+    .filter(Boolean);
+  if (jsonLocations.length > 0) {
+    return [...new Set(jsonLocations)].join("; ");
+  }
+  return "";
+}
+
+function scrapeYouratorPage() {
+  const jsonLd = parseJobPostingJsonLd();
+  const role = extractYouratorRole(jsonLd);
+  const company = extractYouratorCompany(jsonLd);
+  const location = extractYouratorLocation(jsonLd);
+
+  let rawSalary = "";
+  const jdParts = [];
+  const headings = [...document.querySelectorAll(".job__content h2.job-heading, h2.job-heading")];
+
+  for (const h2 of headings) {
+    const title = (h2.innerText || h2.textContent || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!title || /相關推薦職缺|相似職缺|相關連結/.test(title)) continue;
+    const block = h2.parentElement;
+    if (!block) continue;
+
+    const clone = block.cloneNode(true);
+    clone
+      .querySelectorAll("h2.job-heading, .apply, .apply-button, script, style")
+      .forEach((n) => n.remove());
+    const content = (clone.innerText || clone.textContent || "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    if (!content) continue;
+
+    if (/薪資範圍|salary/i.test(title)) {
+      if (!rawSalary) rawSalary = content.replace(/\s+/g, " ").trim();
+      jdParts.push(`【${title}】\n${content}`);
+    } else {
+      jdParts.push(`【${title}】\n${content}`);
+    }
+  }
+
+  let jdText = jdParts.join("\n\n").trim();
+  if (!jdText && typeof jsonLd?.description === "string" && jsonLd.description.trim()) {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = jsonLd.description;
+    jdText = (tmp.innerText || tmp.textContent || "").trim();
+  }
+
+  const iconsText = [...document.querySelectorAll(".basic-info__icons .basic-info__icon")]
+    .filter((el) => !el.classList.contains("basic-info__icon--last_updated_at"))
+    .map((el) => (el.innerText || "").replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join(" | ");
+
+  const region = location
+    ? inferRegion(location, role)
+    : "TW";
+  const noSponsor =
+    /does not sponsor|no sponsorship|not eligible for.{0,30}sponsorship|without.{0,20}sponsorship/i.test(
+      jdText,
+    );
+  const visa =
+    region === "TW"
+      ? "Local (TW)"
+      : noSponsor
+        ? "No Sponsorship"
+        : "Unclear";
+
+  const modeContext = `${iconsText} ${location} ${role} ${jdText}`;
+  let workMode = "Onsite";
+  if (/部分遠端|混合辦公|混合工作|\bhybrid\b/i.test(modeContext)) {
+    workMode = "Hybrid";
+  } else if (
+    /完全遠端|全遠端|遠端工作|可遠端|居家辦公|100%\s*remote|\bremote\b/i.test(
+      modeContext,
+    ) &&
+    !/不可遠端|非遠端|not remote|no remote|non-remote/i.test(jdText)
+  ) {
+    workMode = "Remote";
+  }
+
+  const scraped = {
+    link: getYouratorCanonicalJobUrl(),
+    region,
+    visa,
+    source: "Yourator",
+    status: "Wishlist",
+    role,
+    company,
+    rawSalary,
+    location,
+    jdText,
+    workMode,
+  };
+  saveYouratorJobPageCache(scraped);
+  return scraped;
+}
+
+function scrapeYouratorCheckResumePage() {
+  const parsed = parseYouratorJobUrl(window.location.href);
+  const canonicalUrl = getYouratorCanonicalJobUrl();
+  const cached = parsed ? loadYouratorJobPageCache(parsed.jobId) : null;
+
+  let company = "";
+  let role = "";
+
+  if (parsed) {
+    const jobHrefPattern = `/companies/${parsed.companySlug}/jobs/${parsed.jobId}`;
+    const compHrefPattern = `/companies/${parsed.companySlug}`;
+
+    for (const a of document.querySelectorAll('a[href*="/companies/"]')) {
+      if (isJtsOwnedNode(a) || a.closest("header, nav, footer")) continue;
+      const href = (a.getAttribute("href") || "").split("?")[0].replace(/\/+$/, "");
+      const txt = (a.innerText || a.textContent || "").replace(/\s+/g, " ").trim();
+      if (!txt) continue;
+      if (
+        !role &&
+        href.toLowerCase().endsWith(jobHrefPattern.toLowerCase())
+      ) {
+        role = txt;
+      } else if (
+        !company &&
+        href.toLowerCase().endsWith(compHrefPattern.toLowerCase())
+      ) {
+        company = txt;
+      }
+    }
+  }
+
+  if (!company || !role) {
+    const bodyText = getCleanTextWithoutJts(
+      document.querySelector("main") || document.body,
+    ).slice(0, 1500);
+    const m = bodyText.match(/您正在應徵\s*([^\n]+?)\s*的\s*([^\n]+)/);
+    if (m) {
+      if (!company) company = m[1].trim();
+      if (!role) role = m[2].trim();
+    }
+  }
+
+  return {
+    link: canonicalUrl,
+    region: cached?.region || "TW",
+    visa: cached?.visa || "Local (TW)",
+    source: "Yourator",
+    status: "Wishlist",
+    role: role || cached?.role || "",
+    company: company || cached?.company || "",
+    rawSalary: cached?.rawSalary || "",
+    location: cached?.location || "",
+    jdText: cached?.jdText || "",
+    workMode: cached?.workMode || "Onsite",
+  };
+}
+
 function scrapeWorkdayPage() {
   const headerEl = document.querySelector(
     '[data-automation-id="jobPostingHeader"]',
@@ -1639,6 +2018,12 @@ function scrapeLinkedInPage() {
 }
 
 function scrapeCurrentPage() {
+  if (isYouratorCheckResumePage()) {
+    return scrapeYouratorCheckResumePage();
+  }
+  if (isYouratorJobPage()) {
+    return scrapeYouratorPage();
+  }
   if (isLinkedInPage()) {
     return scrapeLinkedInPage();
   }
@@ -1729,10 +2114,15 @@ function injectButton(labelText, isSaved, customBg, customOnClick) {
   });
   btn.onclick = customOnClick || (() => openDrawer());
 
-  // Try placing beside 104's apply/Quick Mock buttons or LinkedIn's Apply/Save bar; fallback to fixed bottom-right pill
+  // Try placing beside 104's apply/Quick Mock buttons, Yourator's right-column button stack,
+  // or LinkedIn's Apply/Save bar; fallback to fixed bottom-right pill
   const applyBtn = document.querySelector(
     'button[data-gtm-head="應徵"], .job-header__btn button',
   );
+  const youratorButtons =
+    isYouratorJobPage() && !customOnClick
+      ? document.querySelector(".basic-info .buttons")
+      : null;
   const linkedInBar =
     isLinkedInPage() && !customOnClick
       ? findLinkedInActionBar(getLinkedInDetailRoot())?.bar
@@ -1740,6 +2130,16 @@ function injectButton(labelText, isSaved, customBg, customOnClick) {
 
   if (applyBtn && applyBtn.parentElement && !customOnClick) {
     applyBtn.parentElement.appendChild(btn);
+  } else if (youratorButtons) {
+    Object.assign(btn.style, {
+      marginLeft: "0",
+      marginTop: "8px",
+      width: "100%",
+      padding: "10px 14px",
+      fontSize: "14px",
+      lineHeight: "1.4",
+    });
+    youratorButtons.appendChild(btn);
   } else if (linkedInBar) {
     linkedInBar.appendChild(btn);
   } else {
@@ -1755,7 +2155,11 @@ function injectButton(labelText, isSaved, customBg, customOnClick) {
 }
 
 async function handleClosed104JobPage() {
-  const link = window.location.href.split("?")[0].replace(/\/+$/, "");
+  const link = isYouratorPage()
+    ? getYouratorCanonicalJobUrl()
+    : is104JobPage()
+      ? get104CanonicalJobUrl()
+      : window.location.href.split("?")[0].replace(/\/+$/, "");
   const res = await sendRuntimeMessage({
     type: "LOOKUP_JOB",
     url: link,
@@ -1825,7 +2229,7 @@ async function handleClosed104JobPage() {
 
 function formatSavedJobBadge(record) {
   if (!record) return { label: "+ Track Job", isSaved: false, bg: undefined };
-  if (is104ClosedPage() && record.status === "Closed") {
+  if ((is104ClosedPage() || isYouratorClosedPage()) && record.status === "Closed") {
     return {
       label: `✓ 已標記 Closed (第 ${record.rowIndex} 列)`,
       isSaved: true,
@@ -1864,7 +2268,9 @@ function updateTriggerButtonFromRecord(record) {
 async function lookupCurrentJobRecord({ forceRefresh = false } = {}) {
   const fallbackUrl = is104JobPage()
     ? get104CanonicalJobUrl()
-    : window.location.href.split("?")[0].split("#")[0].replace(/\/+$/, "");
+    : isYouratorPage()
+      ? getYouratorCanonicalJobUrl()
+      : window.location.href.split("?")[0].split("#")[0].replace(/\/+$/, "");
   const scraped = scrapedCache || scrapeCurrentPage();
   const targetUrl = scraped?.link || fallbackUrl;
   const normUrl = normalizeJobUrl(targetUrl);
@@ -1916,7 +2322,9 @@ async function lookupCurrentJobRecord({ forceRefresh = false } = {}) {
 
 async function syncWithSheet({ forceRefresh = false } = {}) {
   scrapedCache = scrapeCurrentPage();
-  if (!scrapedCache.role && !is104ClosedPage()) return null;
+  if (!scrapedCache.role && !is104ClosedPage() && !isYouratorClosedPage()) {
+    return null;
+  }
 
   const res = await lookupCurrentJobRecord({ forceRefresh });
 
@@ -2228,6 +2636,7 @@ function renderDrawerForm(drawer, options) {
           sheetLookupUrl = currentRecordUrl;
           updateTriggerButtonFromRecord(currentRecord);
           refresh104ApplyModalHelperIfOpen();
+          refreshYouratorApplyHelperIfOpen();
           mcpMsg.style.color = "#059669";
           mcpMsg.textContent = `✅ 已加入第 ${res.rowIndex} 列！在 Antigravity / Claude 輸入「評分未評分職缺」即可自動評分。`;
         } else {
@@ -2460,6 +2869,7 @@ function renderDrawerForm(drawer, options) {
             : "-";
         updateTriggerButtonFromRecord(currentRecord);
         refresh104ApplyModalHelperIfOpen();
+        refreshYouratorApplyHelperIfOpen();
         msgEl.style.color = "#059669";
         msgEl.textContent = `已同步至第 ${res.rowIndex} 列 (${tierLabel} / ${scoreLabel})`;
       } else {
@@ -2480,6 +2890,15 @@ function renderDrawerForm(drawer, options) {
 
 function getCurrentJobReadyKey() {
   const baseUrl = location.href.split("?")[0].replace(/\/+$/, "");
+
+  if (isYouratorPage()) {
+    if (!isYouratorJobPage()) return null;
+    if (isYouratorClosedPage()) {
+      return `${getYouratorCanonicalJobUrl()}::YOURATOR_CLOSED`;
+    }
+    const role = extractYouratorRole(null);
+    return role ? `${getYouratorCanonicalJobUrl()}::${role}` : null;
+  }
 
   if (isLinkedInPage()) {
     const jobId = getLinkedInJobId();
@@ -3353,14 +3772,6 @@ function renderJobStoreStatusSyncMode(drawer, tab) {
         <button id="jts-refresh-sheet-btn" style="padding:4px 8px;background:#e2e8f0;color:#1e293b;border:none;border-radius:4px;font-size:11px;cursor:pointer;">🔄 重讀 Sheet</button>
       </div>
     </div>
-
-    ${
-      isOff
-        ? `<div style="background:#fffbeb;border:1px solid #fde68a;color:#92400e;padding:8px;border-radius:6px;margin-bottom:10px;font-size:11px;">
-            💡 若 Google Sheet 狀態欄有下拉驗證，請先在 Sheet 選單執行 <b>Job Tracker → 🏷️ 更新狀態下拉選單 (加入 Closed)</b>。
-          </div>`
-        : ""
-    }
 
     ${
       matched.length === 0
@@ -5779,6 +6190,1336 @@ if (is104ApplyDonePage()) {
   handle104ApplyDonePage();
 }
 
+// ==========================================
+// Yourator Native Apply Page (/check_resume) HITL Autofill & Post-Submit Applied Sync
+// (External redirect modal "即將前往其他平台投遞履歷" is intentionally excluded.)
+// ==========================================
+const JTS_PENDING_YOURATOR_STORAGE_KEY = "jtsPendingYouratorApplies";
+const JTS_PENDING_YOURATOR_TTL_MS = 15 * 60 * 1000;
+
+const youratorApplyState = {
+  initialized: false,
+  observer: null,
+  globalAbortController: null,
+  scanTimer: null,
+  activeTextareaEl: null,
+  canonicalUrl: "",
+  lookupStatus: "idle", // "idle" | "loading" | "ready" | "error"
+  lookupError: "",
+  lastFillNotice: null, // { type: "success" | "warning" | "error", text: string }
+  submitWatcher: null,
+  badgeResetTimer: null,
+  syncedAppliedUrls: new Set(),
+  inFlightAppliedUrls: new Set(),
+  handledLandingKey: "",
+};
+
+function getPendingYouratorSessionKey(jobId) {
+  return `jtsPendingYouratorApply:${String(jobId || "").toLowerCase()}`;
+}
+
+function getSyncedYouratorSessionKey(normUrl) {
+  return `jtsSyncedYouratorApply:${normUrl}`;
+}
+
+function isYouratorUrlSyncedInSession(normUrl) {
+  if (!normUrl) return false;
+  if (youratorApplyState.syncedAppliedUrls.has(normUrl)) return true;
+  try {
+    return sessionStorage.getItem(getSyncedYouratorSessionKey(normUrl)) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+function markYouratorUrlSyncedInSession(normUrl) {
+  if (!normUrl) return;
+  youratorApplyState.syncedAppliedUrls.add(normUrl);
+  try {
+    sessionStorage.setItem(getSyncedYouratorSessionKey(normUrl), "1");
+  } catch (_) {}
+}
+
+function clearYouratorUrlSyncedInSession(normUrl) {
+  if (!normUrl) return;
+  youratorApplyState.syncedAppliedUrls.delete(normUrl);
+  try {
+    sessionStorage.removeItem(getSyncedYouratorSessionKey(normUrl));
+  } catch (_) {}
+}
+
+function savePendingYouratorApplySnapshot(snapshot) {
+  const jobId = extractYouratorJobIdFromUrl(snapshot?.link || "");
+  if (!jobId) return;
+  const payload = {
+    ...snapshot,
+    jobId,
+    savedAt: Date.now(),
+  };
+  try {
+    sessionStorage.setItem(
+      getPendingYouratorSessionKey(jobId),
+      JSON.stringify(payload),
+    );
+    sessionStorage.setItem(
+      "jtsPendingYouratorApply:latest",
+      JSON.stringify(payload),
+    );
+  } catch (_) {}
+  try {
+    chrome.storage?.local?.get(
+      { [JTS_PENDING_YOURATOR_STORAGE_KEY]: {} },
+      (res) => {
+        const map = { ...(res?.[JTS_PENDING_YOURATOR_STORAGE_KEY] || {}) };
+        const now = Date.now();
+        for (const [k, v] of Object.entries(map)) {
+          if (!v?.savedAt || now - v.savedAt > JTS_PENDING_YOURATOR_TTL_MS) {
+            delete map[k];
+          }
+        }
+        map[jobId.toLowerCase()] = payload;
+        chrome.storage?.local?.set({ [JTS_PENDING_YOURATOR_STORAGE_KEY]: map });
+      },
+    );
+  } catch (_) {}
+}
+
+function loadPendingYouratorApplySnapshot(preferredJobId = "") {
+  return new Promise((resolve) => {
+    const key = String(preferredJobId || "").trim().toLowerCase();
+    const now = Date.now();
+
+    const isFresh = (entry, maxAgeMs = JTS_PENDING_YOURATOR_TTL_MS) =>
+      Boolean(entry?.savedAt && now - entry.savedAt <= maxAgeMs);
+
+    try {
+      if (key) {
+        const raw = sessionStorage.getItem(getPendingYouratorSessionKey(key));
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (isFresh(parsed)) {
+            resolve(parsed);
+            return;
+          }
+        }
+      }
+      const latestRaw = sessionStorage.getItem("jtsPendingYouratorApply:latest");
+      if (latestRaw) {
+        const latestParsed = JSON.parse(latestRaw);
+        if (
+          isFresh(
+            latestParsed,
+            key && String(latestParsed.jobId || "").toLowerCase() === key
+              ? JTS_PENDING_YOURATOR_TTL_MS
+              : 3 * 60 * 1000,
+          )
+        ) {
+          resolve(latestParsed);
+          return;
+        }
+      }
+    } catch (_) {}
+
+    try {
+      if (chrome.storage?.local?.get) {
+        chrome.storage.local.get(
+          { [JTS_PENDING_YOURATOR_STORAGE_KEY]: {} },
+          (res) => {
+            const map = res?.[JTS_PENDING_YOURATOR_STORAGE_KEY] || {};
+            if (key && map[key] && isFresh(map[key])) {
+              resolve(map[key]);
+              return;
+            }
+            const freshEntries = Object.values(map)
+              .filter((v) => isFresh(v, 3 * 60 * 1000))
+              .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+            resolve(freshEntries[0] || null);
+          },
+        );
+        return;
+      }
+    } catch (_) {}
+    resolve(null);
+  });
+}
+
+function clearPendingYouratorApplySnapshot(jobId) {
+  const key = String(jobId || "").trim().toLowerCase();
+  try {
+    if (key) {
+      sessionStorage.removeItem(getPendingYouratorSessionKey(key));
+    }
+    const latestRaw = sessionStorage.getItem("jtsPendingYouratorApply:latest");
+    if (latestRaw) {
+      const latestParsed = JSON.parse(latestRaw);
+      if (!key || String(latestParsed?.jobId || "").toLowerCase() === key) {
+        sessionStorage.removeItem("jtsPendingYouratorApply:latest");
+      }
+    }
+  } catch (_) {}
+  if (!key) return;
+  try {
+    chrome.storage?.local?.get(
+      { [JTS_PENDING_YOURATOR_STORAGE_KEY]: {} },
+      (res) => {
+        const map = { ...(res?.[JTS_PENDING_YOURATOR_STORAGE_KEY] || {}) };
+        if (map[key]) {
+          delete map[key];
+          chrome.storage?.local?.set({
+            [JTS_PENDING_YOURATOR_STORAGE_KEY]: map,
+          });
+        }
+      },
+    );
+  } catch (_) {}
+}
+
+function findYouratorCoverLetterTextarea() {
+  if (!isYouratorCheckResumePage()) return null;
+  const textareas = [...document.querySelectorAll("textarea")].filter(
+    (ta) => !isJtsOwnedNode(ta) && isElementVisible(ta),
+  );
+  if (textareas.length === 0) return null;
+
+  let best = null;
+  let bestScore = 0;
+
+  for (const ta of textareas) {
+    let score = 0;
+    const attrs = [
+      ta.getAttribute("placeholder") || "",
+      ta.getAttribute("name") || "",
+      ta.getAttribute("id") || "",
+      ta.getAttribute("aria-label") || "",
+    ].join(" ");
+    if (
+      /投遞職缺的動機|推薦信|自我推薦|cover|letter|message|note|intro|recommend/i.test(
+        attrs,
+      )
+    ) {
+      score += 10;
+    }
+
+    let anc = ta.parentElement;
+    let depth = 0;
+    while (anc && anc !== document.body && depth < 5) {
+      const txt = getCleanTextWithoutJts(anc);
+      if (txt.length <= 2000) {
+        if (txt.includes("自我推薦信")) score += 12;
+        if (/AI\s*幫忙寫/.test(txt)) score += 8;
+        if (txt.includes("寫下投遞職缺的動機")) score += 8;
+      }
+      anc = anc.parentElement;
+      depth++;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = ta;
+    }
+  }
+
+  if (best && bestScore > 0) return best;
+  if (textareas.length === 1) {
+    const bodyText = getCleanTextWithoutJts(document.body);
+    if (bodyText.includes("自我推薦信")) {
+      return textareas[0];
+    }
+  }
+  return null;
+}
+
+function findYouratorResumeLabelNode() {
+  const candidates = [
+    ...document.querySelectorAll(
+      "label, div, span, p, h2, h3, h4, dt, strong",
+    ),
+  ].filter((el) => {
+    if (isJtsOwnedNode(el) || !isElementVisible(el)) return false;
+    if (el.querySelector("textarea, select, input")) return false;
+    const txt = (el.textContent || "").replace(/[\s*＊:：]+/g, "").trim();
+    return /^(?:選擇本次投遞之履歷表|選擇履歷表|選擇履歷|投遞履歷)$/.test(txt);
+  });
+  return candidates[0] || null;
+}
+
+function findYouratorResumeSectionAnchor() {
+  if (!isYouratorCheckResumePage()) return null;
+  const labelEl = findYouratorResumeLabelNode();
+  if (!labelEl) return null;
+
+  let container = labelEl.parentElement;
+  let depth = 0;
+  while (container && container !== document.body && depth < 3) {
+    const control = container.querySelector(
+      'select, [role="combobox"], [role="listbox"], [aria-haspopup="listbox"], [class*="select"], [class*="dropdown"], button',
+    );
+    if (control && !isJtsOwnedNode(control) && isElementVisible(control)) {
+      const txt = getCleanTextWithoutJts(control).trim();
+      if (!/^(?:編輯|確定投遞|AI\s*幫忙寫|建立新履歷)$/.test(txt)) {
+        return { anchorEl: control, position: "afterend", container };
+      }
+    }
+    container = container.parentElement;
+    depth++;
+  }
+
+  if (
+    labelEl.nextElementSibling &&
+    !isJtsOwnedNode(labelEl.nextElementSibling) &&
+    isElementVisible(labelEl.nextElementSibling)
+  ) {
+    return {
+      anchorEl: labelEl.nextElementSibling,
+      position: "afterend",
+      container: labelEl.parentElement,
+    };
+  }
+
+  return {
+    anchorEl: labelEl,
+    position: "afterend",
+    container: labelEl.parentElement,
+  };
+}
+
+function sanitizeYouratorResumeLabel(raw) {
+  let cleaned = String(raw || "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[▾▼▲▴]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || cleaned.length > 120) return "";
+  // Strip leading completion percentage badge (e.g. "100% 我的新履歷" -> "我的新履歷")
+  const withoutPct = cleaned.replace(/^\d{1,3}%\s*/, "").trim();
+  if (withoutPct) cleaned = withoutPct;
+  if (
+    /^(?:請選擇|請選擇履歷|選擇本次投遞之履歷表|選擇履歷|沒有合適的履歷嗎|建立新履歷|編輯|檢視完整履歷|AI\s*幫忙寫|確定投遞|預覽|取消|關閉)$/i.test(
+      cleaned,
+    ) ||
+    /沒有合適的履歷嗎/.test(cleaned)
+  ) {
+    return "";
+  }
+  return cleaned;
+}
+
+function readYouratorSelectedResumeLabel() {
+  if (!isYouratorCheckResumePage()) return "";
+  const anchorInfo = findYouratorResumeSectionAnchor();
+  const scopes = [
+    anchorInfo?.anchorEl,
+    anchorInfo?.container,
+  ].filter(Boolean);
+
+  for (const el of scopes) {
+    if (el.tagName === "SELECT") {
+      const opt = el.selectedOptions?.[0] || el.options?.[el.selectedIndex];
+      const label = sanitizeYouratorResumeLabel(opt?.textContent || "");
+      if (label) return label;
+    }
+    const innerSelect = el.querySelector?.("select");
+    if (
+      innerSelect &&
+      !isJtsOwnedNode(innerSelect) &&
+      isElementVisible(innerSelect)
+    ) {
+      const opt =
+        innerSelect.selectedOptions?.[0] ||
+        innerSelect.options?.[innerSelect.selectedIndex];
+      const label = sanitizeYouratorResumeLabel(opt?.textContent || "");
+      if (label) return label;
+    }
+
+    const clone = el.cloneNode(true);
+    clone
+      .querySelectorAll(
+        `${JTS_OWNED_SELECTOR}, ul, ol, [role="listbox"], [class*="menu"], [class*="options"], svg, i, a`,
+      )
+      .forEach((n) => n.remove());
+    const rawLines = (clone.textContent || "")
+      .split(/\n+/)
+      .map((l) => l.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    for (const line of rawLines) {
+      const label = sanitizeYouratorResumeLabel(line);
+      if (label) return label;
+    }
+  }
+
+  return "";
+}
+
+function renderYouratorCvReminderBadge(cvVersion) {
+  const existing = document.getElementById("jts-cv-reminder-badge");
+  if (!cvVersion) {
+    if (existing) existing.remove();
+    return false;
+  }
+
+  const anchor = findYouratorResumeSectionAnchor();
+  if (!anchor || !anchor.anchorEl || !anchor.anchorEl.isConnected) {
+    if (existing) existing.remove();
+    return false;
+  }
+
+  let badge = existing;
+  if (!badge) {
+    badge = document.createElement("div");
+    badge.id = "jts-cv-reminder-badge";
+    Object.assign(badge.style, {
+      display: "flex",
+      alignItems: "center",
+      flexWrap: "wrap",
+      gap: "6px",
+      margin: "6px 0 6px 0",
+      padding: "6px 10px",
+      borderRadius: "6px",
+      background: "#fffbeb",
+      border: "1px solid #f59e0b",
+      color: "#92400e",
+      fontSize: "12px",
+      lineHeight: "1.4",
+      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      boxSizing: "border-box",
+    });
+  }
+
+  badge.innerHTML = `
+    <span style="font-weight:700;">📄 Sheet 指定履歷：</span>
+    <span style="background:#fef3c7;border:1px solid #fcd34d;border-radius:4px;padding:1px 6px;font-weight:700;color:#78350f;word-break:break-all;">${escapeHtml(cvVersion)}</span>
+    <span style="font-size:11px;color:#b45309;">（投遞前請確認履歷選單一致）</span>
+  `;
+
+  if (badge.previousElementSibling !== anchor.anchorEl) {
+    anchor.anchorEl.insertAdjacentElement(anchor.position, badge);
+  }
+  return true;
+}
+
+function getCachedRecordForYouratorApply() {
+  const normUrl = normalizeJobUrl(
+    youratorApplyState.canonicalUrl || getYouratorCanonicalJobUrl(),
+  );
+  if (
+    currentRecord &&
+    normUrl &&
+    (currentRecordUrl === normUrl ||
+      normalizeJobUrl(currentRecord.link || "") === normUrl)
+  ) {
+    return currentRecord;
+  }
+  return null;
+}
+
+function getYouratorTextareaMaxChars(textareaEl) {
+  if (!textareaEl) return 0;
+  const maxLen = Number(textareaEl.getAttribute("maxlength") || textareaEl.maxLength);
+  return Number.isFinite(maxLen) && maxLen > 0 && maxLen < 100000 ? maxLen : 0;
+}
+
+function renderYouratorApplyHelper() {
+  if (!isYouratorCheckResumePage()) return;
+
+  let textareaEl = youratorApplyState.activeTextareaEl;
+  if (!textareaEl || !textareaEl.isConnected) {
+    textareaEl = findYouratorCoverLetterTextarea();
+    youratorApplyState.activeTextareaEl = textareaEl;
+  }
+  if (!textareaEl) return;
+
+  let bar = document.getElementById("jts-apply-helper-bar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "jts-apply-helper-bar";
+    Object.assign(bar.style, {
+      width: "100%",
+      boxSizing: "border-box",
+      margin: "0 0 8px 0",
+      padding: "8px 10px",
+      borderRadius: "8px",
+      border: "1px solid #cbd5e1",
+      background: "#f8fafc",
+      color: "#1e293b",
+      fontSize: "12px",
+      lineHeight: "1.45",
+      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    });
+    textareaEl.insertAdjacentElement("beforebegin", bar);
+  }
+
+  const record = getCachedRecordForYouratorApply();
+  const cvVersion = String(record?.cvVersion || "").trim();
+  const coverLetter = String(record?.coverLetter || "").trim();
+  const draftLen = coverLetter.length;
+  const maxChars = getYouratorTextareaMaxChars(textareaEl);
+  const isOverLimit = maxChars > 0 && draftLen > maxChars;
+
+  const cvPlacedNearDropdown =
+    youratorApplyState.lookupStatus === "ready"
+      ? renderYouratorCvReminderBadge(cvVersion)
+      : false;
+
+  const refreshBtnHtml = `<button type="button" id="jts-modal-refresh-btn" title="重新從 Google Sheet 讀取" style="padding:4px 8px;border-radius:5px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;">🔄 重讀</button>`;
+
+  let bodyHtml = "";
+
+  if (youratorApplyState.lookupStatus === "loading") {
+    bodyHtml = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span style="color:#475569;font-weight:600;">⏳ Job Tracker：正在讀取 Sheet 履歷與自薦信草稿...</span>
+      </div>
+    `;
+  } else if (youratorApplyState.lookupStatus === "error") {
+    bodyHtml = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span style="color:#dc2626;font-weight:600;">⚠️ 無法讀取 Sheet：${escapeHtml((youratorApplyState.lookupError || "未知錯誤").slice(0, 90))}</span>
+        ${refreshBtnHtml}
+      </div>
+    `;
+  } else if (!record) {
+    bodyHtml = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span style="font-weight:700;color:#1E3A8A;">Job Tracker</span>
+          <span style="padding:2px 7px;border-radius:999px;background:#f1f5f9;color:#64748b;font-size:11px;">尚無 MCP 自薦信草稿</span>
+          <span style="font-size:11px;color:#64748b;">（此職缺尚未建檔）</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button type="button" id="jts-modal-open-drawer-btn" style="padding:4px 9px;border-radius:5px;border:none;background:#1E3A8A;color:#fff;font-size:11px;font-weight:600;cursor:pointer;">+ Track Job</button>
+          ${refreshBtnHtml}
+        </div>
+      </div>
+    `;
+  } else {
+    const tierBadge = record.tier
+      ? `<span style="padding:1px 6px;border-radius:999px;background:#dcfce7;color:#166534;font-size:11px;font-weight:700;">${escapeHtml(record.tier)}${record.totalScore !== "" && record.totalScore !== null && record.totalScore !== undefined ? ` (${escapeHtml(record.totalScore)}分)` : ""}</span>`
+      : `<span style="padding:1px 6px;border-radius:999px;background:#f3e8ff;color:#6d28d9;font-size:11px;font-weight:600;">第 ${escapeHtml(record.rowIndex)} 列</span>`;
+
+    const inlineCvBadgeHtml =
+      cvVersion && !cvPlacedNearDropdown
+        ? `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;background:#fffbeb;border:1px solid #f59e0b;color:#92400e;font-size:11px;font-weight:600;">📄 Sheet 指定履歷：<span style="color:#78350f;font-weight:700;">${escapeHtml(cvVersion)}</span></div>`
+        : cvVersion
+          ? `<span style="padding:2px 7px;border-radius:999px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:11px;font-weight:600;">📄 ${escapeHtml(cvVersion)}</span>`
+          : "";
+
+    const lenLabel = maxChars > 0 ? `${draftLen}/${maxChars}字` : `${draftLen}字`;
+    const fillControlHtml = coverLetter
+      ? `
+        <button type="button" id="jts-fill-cover-letter-btn" style="padding:6px 11px;border-radius:6px;border:none;background:${isOverLimit ? "#b45309" : "#7c3aed"};color:#fff;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,0.12);">
+          ✨ 填入客製自薦信（${lenLabel}${isOverLimit ? " ⚠️" : ""}）
+        </button>
+      `
+      : `
+        <button type="button" disabled style="padding:5px 10px;border-radius:6px;border:1px solid #e2e8f0;background:#f1f5f9;color:#64748b;font-size:11px;font-weight:600;cursor:not-allowed;white-space:nowrap;">
+          尚無 MCP 自薦信草稿
+        </button>
+      `;
+
+    const overLimitWarnHtml = isOverLimit
+      ? `<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:#fef2f2;border:1px solid #fca5a5;color:#991b1b;font-size:11px;font-weight:600;">⚠️ 自薦信草稿共 ${draftLen} 字，超過欄位上限 ${maxChars} 字（超出 ${draftLen - maxChars} 字）！請填入後手動精簡再投遞。</div>`
+      : "";
+
+    let noticeHtml = "";
+    if (youratorApplyState.lastFillNotice) {
+      const n = youratorApplyState.lastFillNotice;
+      const nStyle =
+        n.type === "warning"
+          ? "background:#fffbeb;border:1px solid #f59e0b;color:#92400e;"
+          : n.type === "error"
+            ? "background:#fef2f2;border:1px solid #fca5a5;color:#991b1b;"
+            : "background:#ecfdf5;border:1px solid #86efac;color:#065f46;";
+      noticeHtml = `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11px;font-weight:600;${nStyle}">${escapeHtml(n.text)}</div>`;
+    }
+
+    bodyHtml = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span style="font-weight:700;color:#1E3A8A;">Job Tracker</span>
+          ${tierBadge}
+          ${cvVersion && cvPlacedNearDropdown ? inlineCvBadgeHtml : ""}
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          ${fillControlHtml}
+          ${refreshBtnHtml}
+        </div>
+      </div>
+      ${cvVersion && !cvPlacedNearDropdown ? inlineCvBadgeHtml : ""}
+      ${overLimitWarnHtml}
+      ${noticeHtml}
+    `;
+  }
+
+  bar.innerHTML = bodyHtml;
+
+  const refreshBtn = bar.querySelector("#jts-modal-refresh-btn");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      loadYouratorApplyRecord({ forceRefresh: true });
+    });
+  }
+
+  const openDrawerBtn = bar.querySelector("#jts-modal-open-drawer-btn");
+  if (openDrawerBtn) {
+    openDrawerBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openDrawer();
+    });
+  }
+
+  const fillBtn = bar.querySelector("#jts-fill-cover-letter-btn");
+  if (fillBtn) {
+    fillBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      handleFillYouratorCoverLetter();
+    });
+  }
+}
+
+function handleFillYouratorCoverLetter() {
+  const textareaEl =
+    youratorApplyState.activeTextareaEl?.isConnected
+      ? youratorApplyState.activeTextareaEl
+      : findYouratorCoverLetterTextarea();
+
+  if (!textareaEl) {
+    youratorApplyState.lastFillNotice = {
+      type: "error",
+      text: "⚠️ 找不到 Yourator 自我推薦信輸入欄位，請手動貼上。",
+    };
+    renderYouratorApplyHelper();
+    return;
+  }
+
+  const record = getCachedRecordForYouratorApply();
+  const coverLetter = String(record?.coverLetter || "").trim();
+  if (!coverLetter) {
+    youratorApplyState.lastFillNotice = {
+      type: "error",
+      text: "尚無 MCP 自薦信草稿可填入。",
+    };
+    renderYouratorApplyHelper();
+    return;
+  }
+
+  const draftLen = coverLetter.length;
+  const maxChars = getYouratorTextareaMaxChars(textareaEl);
+  setTextareaValueFrameworkSafe(textareaEl, coverLetter);
+  try {
+    textareaEl.focus({ preventScroll: true });
+  } catch (_) {}
+
+  const updateNoticeAfterFill = () => {
+    const actualLen = textareaEl.value.length;
+    if (maxChars > 0 && draftLen > maxChars) {
+      if (actualLen < draftLen) {
+        youratorApplyState.lastFillNotice = {
+          type: "warning",
+          text: `⚠️ 草稿原長 ${draftLen} 字（超過 ${maxChars} 字上限），欄位已截斷至 ${actualLen} 字，請檢查結尾並手動精簡後再投遞！`,
+        };
+      } else {
+        youratorApplyState.lastFillNotice = {
+          type: "warning",
+          text: `⚠️ 已填入全文（${actualLen} 字），超過上限 ${maxChars} 字，投遞前請手動精簡！`,
+        };
+      }
+    } else {
+      const lenLabel =
+        maxChars > 0 ? `${actualLen}/${maxChars} 字` : `${actualLen} 字`;
+      youratorApplyState.lastFillNotice = {
+        type: "success",
+        text: `✅ 已填入客製自薦信（${lenLabel}）— 請確認履歷與內容後手動點「確定投遞」`,
+      };
+    }
+    renderYouratorApplyHelper();
+  };
+
+  updateNoticeAfterFill();
+  setTimeout(() => {
+    if (
+      textareaEl.isConnected &&
+      maxChars > 0 &&
+      draftLen > maxChars &&
+      textareaEl.value.length !== draftLen
+    ) {
+      updateNoticeAfterFill();
+    }
+  }, 80);
+}
+
+async function loadYouratorApplyRecord({ forceRefresh = false } = {}) {
+  if (!isYouratorCheckResumePage()) return;
+  const targetCanonicalUrl = getYouratorCanonicalJobUrl();
+  youratorApplyState.canonicalUrl = targetCanonicalUrl;
+
+  const cached = !forceRefresh ? getCachedRecordForYouratorApply() : null;
+  if (cached) {
+    youratorApplyState.lookupStatus = "ready";
+    youratorApplyState.lookupError = "";
+    renderYouratorApplyHelper();
+    return;
+  }
+
+  youratorApplyState.lookupStatus = "loading";
+  youratorApplyState.lookupError = "";
+  renderYouratorApplyHelper();
+
+  scrapedCache = scrapeYouratorCheckResumePage();
+  const res = await lookupCurrentJobRecord({ forceRefresh });
+  if (
+    !isYouratorCheckResumePage() ||
+    getYouratorCanonicalJobUrl() !== targetCanonicalUrl
+  ) {
+    return;
+  }
+
+  if (res?.ok) {
+    youratorApplyState.lookupStatus = "ready";
+    youratorApplyState.lookupError = "";
+  } else {
+    youratorApplyState.lookupStatus = "error";
+    youratorApplyState.lookupError = res?.error || "無法連線至 Google Sheet";
+  }
+  renderYouratorApplyHelper();
+}
+
+function refreshYouratorApplyHelperIfOpen() {
+  if (
+    isYouratorCheckResumePage() &&
+    youratorApplyState.activeTextareaEl &&
+    youratorApplyState.activeTextareaEl.isConnected
+  ) {
+    youratorApplyState.lookupStatus = "ready";
+    renderYouratorApplyHelper();
+  }
+}
+
+function snapshotYouratorApplyPage(textareaEl) {
+  const link = getYouratorCanonicalJobUrl();
+  const scraped = scrapeYouratorCheckResumePage();
+  const cachedRecord = getCachedRecordForYouratorApply() || currentRecord;
+  const liveTextarea =
+    textareaEl && textareaEl.isConnected
+      ? textareaEl
+      : youratorApplyState.activeTextareaEl?.isConnected
+        ? youratorApplyState.activeTextareaEl
+        : findYouratorCoverLetterTextarea();
+
+  const domCvVersion = readYouratorSelectedResumeLabel();
+  const fallbackCvVersion = String(cachedRecord?.cvVersion || "").trim();
+  const cvVersion = domCvVersion || fallbackCvVersion;
+  const appliedDate = getTodayLocalYmd();
+  const coverLetter = String(liveTextarea?.value || "").trim();
+
+  const snapshot = {
+    link,
+    company: scraped.company || cachedRecord?.company || "",
+    role: scraped.role || cachedRecord?.role || "",
+    cvVersion,
+    cvVersionSource: domCvVersion
+      ? "page"
+      : fallbackCvVersion
+        ? "sheet"
+        : "none",
+    appliedDate,
+  };
+  if (coverLetter) {
+    snapshot.coverLetter = coverLetter;
+  }
+  return snapshot;
+}
+
+function isYouratorSubmitButtonElement(el) {
+  if (!el || isJtsOwnedNode(el)) return false;
+  const text = getNormalizedButtonText(el);
+  if (!text || text.length > 20) return false;
+  return (
+    text === "確定投遞" ||
+    /^(?:確定投遞|確認投遞|送出履歷|確定應徵|確認應徵|立即投遞)$/.test(text) ||
+    (text.includes("確定投遞") && text.length <= 16)
+  );
+}
+
+function hasYouratorApplySuccessSignal() {
+  const swalSuccess = document.querySelector(
+    ".swal2-popup .swal2-success, .swal-icon--success",
+  );
+  if (swalSuccess && isElementVisible(swalSuccess)) return true;
+
+  const candidates = document.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], [role="status"], [role="alert"], #modals, #flash-messages, .modal, .dialog, .toast, .banner, .swal2-popup, [class*="modal"], [class*="dialog"], [class*="toast"], [class*="flash"], [class*="alert"], [class*="notice"], [class*="success"], [class*="complete"]',
+  );
+  const successRe =
+    /投遞成功|應徵成功|已完成投遞|已完成應徵|履歷已寄出|履歷已送出|成功投遞|已收到您的應徵|已成功應徵|已將您的履歷送出/;
+  for (const el of candidates) {
+    if (isJtsOwnedNode(el) || !isElementVisible(el)) continue;
+    const txt = getCleanTextWithoutJts(el);
+    if (txt.length <= 1500 && successRe.test(txt)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasYouratorApplyFailureAlert(scope = document) {
+  const candidates = scope.querySelectorAll(
+    '[role="alert"], #flash-messages, .alert-danger, .error, .is-invalid, .text-danger, .swal2-popup, [class*="error"], [class*="fail"], [class*="toast"], [class*="flash"]',
+  );
+  const failRe =
+    /投遞失敗|應徵失敗|送出失敗|無法應徵|無法投遞|系統忙碌|系統發生錯誤|請稍後再試|請先登入|請重新登入|網路異常|請選擇.*履歷|履歷完整度未達/;
+  for (const el of candidates) {
+    if (isJtsOwnedNode(el) || !isElementVisible(el)) continue;
+    const txt = getCleanTextWithoutJts(el).trim();
+    if (txt.length > 0 && txt.length <= 500 && failRe.test(txt)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isYouratorJobPageMarkedApplied() {
+  if (!isYouratorJobPage()) return false;
+  const applyBtns = document.querySelectorAll(
+    ".basic-info .apply-button, .apply-button",
+  );
+  for (const el of applyBtns) {
+    if (isJtsOwnedNode(el) || !isElementVisible(el)) continue;
+    const text = getNormalizedButtonText(el);
+    if (/已應徵|已投遞|已送出履歷/.test(text)) return true;
+  }
+  return false;
+}
+
+function stopYouratorSubmitWatch() {
+  const w = youratorApplyState.submitWatcher;
+  if (!w) return;
+  if (w.intervalId) clearInterval(w.intervalId);
+  if (w.timeoutId) clearTimeout(w.timeoutId);
+  if (w.domObserver) {
+    try {
+      w.domObserver.disconnect();
+    } catch (_) {}
+  }
+  youratorApplyState.submitWatcher = null;
+}
+
+function showYouratorAppliedFallbackToast(snapshot, customMsg) {
+  const cvHint = snapshot.cvVersion ? `（${snapshot.cvVersion}）` : "";
+  showJtsToast({
+    id: "apply-sync",
+    variant: "warning",
+    message:
+      customMsg ||
+      `未能自動確認 Yourator 投遞結果，若已送出可一鍵標記 Applied${cvHint} 至 Google Sheet。`,
+    actionLabel: "✓ 標記已投遞 (Applied)",
+    onAction: () => syncYouratorAppliedToSheet(snapshot, { force: true }),
+    durationMs: 25000,
+  });
+}
+
+async function syncYouratorAppliedToSheet(snapshot, { force = false } = {}) {
+  const canonicalUrl =
+    snapshot?.link || snapshot?.canonicalUrl || getYouratorCanonicalJobUrl();
+  const normUrl = normalizeJobUrl(canonicalUrl);
+  if (
+    !force &&
+    normUrl &&
+    (isYouratorUrlSyncedInSession(normUrl) ||
+      youratorApplyState.inFlightAppliedUrls.has(normUrl))
+  ) {
+    return { ok: true, skippedDuplicate: true };
+  }
+
+  if (normUrl) {
+    youratorApplyState.inFlightAppliedUrls.add(normUrl);
+  }
+
+  const appliedDate = snapshot?.appliedDate || getTodayLocalYmd();
+  const cvVersion = String(snapshot?.cvVersion || "").trim();
+  const coverLetter = String(snapshot?.coverLetter || "").trim();
+
+  showJtsToast({
+    id: "apply-sync",
+    variant: "info",
+    message: "⏳ 偵測到 Yourator 投遞送出，正在同步 Applied 至 Google Sheet...",
+    durationMs: 0,
+  });
+
+  try {
+    const message = {
+      type: "MARK_JOB_APPLIED",
+      link: canonicalUrl,
+      url: canonicalUrl,
+      company: snapshot?.company || "",
+      role: snapshot?.role || "",
+      status: "Applied",
+      appliedDate,
+      cvVersion,
+      lastSynced: new Date().toLocaleString("zh-TW", { hour12: false }),
+    };
+    if (coverLetter) {
+      message.coverLetter = coverLetter;
+    }
+
+    const res = await sendRuntimeMessage(message);
+
+    if (res?.ok && (res.record || res.rowIndex)) {
+      if (normUrl) {
+        markYouratorUrlSyncedInSession(normUrl);
+      }
+      clearPendingYouratorApplySnapshot(
+        snapshot?.jobId || extractYouratorJobIdFromUrl(canonicalUrl),
+      );
+
+      const currentPageNorm = normalizeJobUrl(getYouratorCanonicalJobUrl());
+      const isSameJobPage = isYouratorJobPage() && normUrl === currentPageNorm;
+      const updatedRecord = res.record || {
+        ...(isSameJobPage ? currentRecord || {} : {}),
+        rowIndex: res.rowIndex,
+        tier: res.tier,
+        totalScore: res.totalScore,
+        status: "Applied",
+        appliedDate,
+        ...(cvVersion ? { cvVersion } : {}),
+        ...(coverLetter ? { coverLetter } : {}),
+      };
+      const resolvedCv = String(
+        updatedRecord.cvVersion || cvVersion || "",
+      ).trim();
+
+      if (isSameJobPage) {
+        currentRecord = updatedRecord;
+        currentRecordUrl = normUrl;
+        sheetLookupUrl = normUrl;
+
+        if (youratorApplyState.badgeResetTimer) {
+          clearTimeout(youratorApplyState.badgeResetTimer);
+        }
+        const badgeLabel = resolvedCv
+          ? `✓ 已同步 Applied (${resolvedCv})`
+          : "✓ 已同步 Applied 至 Sheet";
+        injectButton(badgeLabel, true, "#059669");
+        youratorApplyState.badgeResetTimer = setTimeout(() => {
+          youratorApplyState.badgeResetTimer = null;
+          if (
+            isYouratorJobPage() &&
+            normalizeJobUrl(getYouratorCanonicalJobUrl()) ===
+              currentRecordUrl &&
+            currentRecord
+          ) {
+            updateTriggerButtonFromRecord(currentRecord);
+          }
+        }, 8000);
+
+        const drawer = document.getElementById("jts-drawer");
+        if (drawer && drawer.style.display !== "none" && scrapedCache) {
+          renderDrawerForm(drawer);
+        }
+      }
+
+      const rowIndexLabel = updatedRecord.rowIndex
+        ? `第 ${updatedRecord.rowIndex} 列`
+        : "Sheet";
+      const cvSuffix = resolvedCv ? ` (${resolvedCv})` : "";
+      showJtsToast({
+        id: "apply-sync",
+        variant: "success",
+        message: `✓ 已同步 Applied${cvSuffix}（${rowIndexLabel} · ${appliedDate}）`,
+        durationMs: 7000,
+      });
+      return res;
+    }
+
+    if (res?.notFound || (res?.ok && res.found === false)) {
+      const jobId =
+        snapshot?.jobId || extractYouratorJobIdFromUrl(canonicalUrl);
+      clearPendingYouratorApplySnapshot(jobId);
+      const cachedJob = loadYouratorJobPageCache(jobId);
+      scrapedCache = {
+        link: canonicalUrl,
+        region: cachedJob?.region || "TW",
+        visa: cachedJob?.visa || "Local (TW)",
+        source: "Yourator",
+        status: "Applied",
+        role: snapshot?.role || cachedJob?.role || "",
+        company: snapshot?.company || cachedJob?.company || "",
+        rawSalary: cachedJob?.rawSalary || "",
+        location: cachedJob?.location || "",
+        jdText: cachedJob?.jdText || "",
+        workMode: cachedJob?.workMode || "Onsite",
+      };
+      showJtsToast({
+        id: "apply-sync",
+        variant: "warning",
+        message:
+          "ℹ️ 此職缺尚未追蹤於 Google Sheet，請開啟 Track Job 建檔（已預填 Applied）。",
+        actionLabel: "+ Track Job (Applied)",
+        onAction: () =>
+          openDrawer({
+            defaultStatus: "Applied",
+            appliedDate,
+            cvVersion,
+            coverLetter,
+          }),
+        durationMs: 18000,
+      });
+      return res;
+    }
+
+    showJtsToast({
+      id: "apply-sync",
+      variant: "error",
+      message: `⚠️ 同步 Applied 失敗：${(res?.error || "未收到回應").slice(0, 90)}`,
+      actionLabel: "🔄 重試同步",
+      onAction: () => syncYouratorAppliedToSheet(snapshot, { force: true }),
+      durationMs: 14000,
+    });
+    return res;
+  } finally {
+    if (normUrl) {
+      youratorApplyState.inFlightAppliedUrls.delete(normUrl);
+    }
+  }
+}
+
+function startYouratorSubmitWatch(textareaEl, snapshot) {
+  if (youratorApplyState.submitWatcher?.syncStarted) return;
+  const normUrl = normalizeJobUrl(
+    snapshot?.link || getYouratorCanonicalJobUrl(),
+  );
+  if (
+    normUrl &&
+    (isYouratorUrlSyncedInSession(normUrl) ||
+      youratorApplyState.inFlightAppliedUrls.has(normUrl))
+  ) {
+    return;
+  }
+
+  stopYouratorSubmitWatch();
+
+  const hadSuccessBefore = hasYouratorApplySuccessSignal();
+  const watcher = {
+    domObserver: null,
+    intervalId: null,
+    timeoutId: null,
+    hadValidationError: false,
+    syncStarted: false,
+  };
+  youratorApplyState.submitWatcher = watcher;
+
+  const confirmAndSync = () => {
+    if (watcher.syncStarted) return;
+    watcher.syncStarted = true;
+    stopYouratorSubmitWatch();
+    syncYouratorAppliedToSheet(snapshot);
+  };
+
+  const checkStatus = () => {
+    if (watcher.syncStarted) return;
+    if (hasYouratorApplyFailureAlert(document)) {
+      watcher.hadValidationError = true;
+      return;
+    }
+    const newSuccess = !hadSuccessBefore && hasYouratorApplySuccessSignal();
+    if (newSuccess && !watcher.hadValidationError) {
+      confirmAndSync();
+    }
+  };
+
+  if (document.body) {
+    const domObserver = new MutationObserver(() => {
+      checkStatus();
+    });
+    domObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "disabled", "aria-disabled"],
+    });
+    watcher.domObserver = domObserver;
+  }
+
+  watcher.intervalId = setInterval(checkStatus, 200);
+  watcher.timeoutId = setTimeout(() => {
+    const shouldShowFallback =
+      !watcher.syncStarted &&
+      !(normUrl && isYouratorUrlSyncedInSession(normUrl)) &&
+      !(normUrl && youratorApplyState.inFlightAppliedUrls.has(normUrl)) &&
+      !hasYouratorApplyFailureAlert(document);
+    stopYouratorSubmitWatch();
+    if (shouldShowFallback) {
+      showYouratorAppliedFallbackToast(snapshot);
+    }
+  }, JTS_SUBMIT_WATCH_TIMEOUT_MS);
+}
+
+function teardownYouratorApplyHelper({ keepSubmitWatcher = true } = {}) {
+  const bar = document.getElementById("jts-apply-helper-bar");
+  if (bar) bar.remove();
+  const cvBadge = document.getElementById("jts-cv-reminder-badge");
+  if (cvBadge) cvBadge.remove();
+
+  youratorApplyState.activeTextareaEl = null;
+  youratorApplyState.canonicalUrl = "";
+  youratorApplyState.lookupStatus = "idle";
+  youratorApplyState.lookupError = "";
+  youratorApplyState.lastFillNotice = null;
+
+  if (!keepSubmitWatcher) {
+    stopYouratorSubmitWatch();
+  }
+}
+
+function scanForYouratorCheckResumePage() {
+  if (!isYouratorCheckResumePage()) {
+    if (youratorApplyState.activeTextareaEl) {
+      teardownYouratorApplyHelper({ keepSubmitWatcher: false });
+    }
+    return;
+  }
+
+  const textareaEl = findYouratorCoverLetterTextarea();
+  if (!textareaEl) return;
+
+  const targetCanonicalUrl = getYouratorCanonicalJobUrl();
+  const isNewTarget =
+    youratorApplyState.activeTextareaEl !== textareaEl ||
+    youratorApplyState.canonicalUrl !== targetCanonicalUrl;
+
+  youratorApplyState.activeTextareaEl = textareaEl;
+
+  if (isNewTarget) {
+    youratorApplyState.canonicalUrl = targetCanonicalUrl;
+    youratorApplyState.lastFillNotice = null;
+    loadYouratorApplyRecord({ forceRefresh: false });
+  } else if (!document.getElementById("jts-apply-helper-bar")) {
+    renderYouratorApplyHelper();
+  }
+}
+
+function scheduleYouratorApplyScan(delayMs = 150) {
+  if (youratorApplyState.scanTimer) clearTimeout(youratorApplyState.scanTimer);
+  youratorApplyState.scanTimer = setTimeout(() => {
+    youratorApplyState.scanTimer = null;
+    scanForYouratorCheckResumePage();
+  }, delayMs);
+}
+
+function initYouratorCheckResumeWatcher() {
+  if (
+    youratorApplyState.initialized ||
+    !isYouratorCheckResumePage() ||
+    !document.body
+  ) {
+    return;
+  }
+  youratorApplyState.initialized = true;
+
+  const globalAbort = new AbortController();
+  youratorApplyState.globalAbortController = globalAbort;
+
+  const observer = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      if (isJtsOwnedNode(m.target)) continue;
+      if (
+        m.type === "childList" &&
+        (m.addedNodes.length > 0 || m.removedNodes.length > 0)
+      ) {
+        scheduleYouratorApplyScan(150);
+        break;
+      }
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  youratorApplyState.observer = observer;
+
+  // Strictly passive HITL observation when the user manually clicks "確定投遞"
+  document.addEventListener(
+    "click",
+    (e) => {
+      if (!isYouratorCheckResumePage() || isJtsOwnedNode(e.target)) return;
+      const clickable = e.target?.closest?.(
+        'button, [role="button"], input[type="submit"], a',
+      );
+      if (!clickable || isJtsOwnedNode(clickable)) return;
+      if (
+        clickable.disabled ||
+        clickable.getAttribute("aria-disabled") === "true"
+      ) {
+        return;
+      }
+      if (!isYouratorSubmitButtonElement(clickable)) return;
+
+      const liveTextarea = youratorApplyState.activeTextareaEl?.isConnected
+        ? youratorApplyState.activeTextareaEl
+        : findYouratorCoverLetterTextarea();
+      const snapshot = snapshotYouratorApplyPage(liveTextarea);
+      savePendingYouratorApplySnapshot(snapshot);
+      startYouratorSubmitWatch(liveTextarea, snapshot);
+    },
+    { capture: true, passive: true, signal: globalAbort.signal },
+  );
+
+  window.addEventListener(
+    "pagehide",
+    () => {
+      if (youratorApplyState.scanTimer) {
+        clearTimeout(youratorApplyState.scanTimer);
+      }
+      if (youratorApplyState.badgeResetTimer) {
+        clearTimeout(youratorApplyState.badgeResetTimer);
+      }
+      teardownYouratorApplyHelper({ keepSubmitWatcher: false });
+      if (youratorApplyState.observer) {
+        youratorApplyState.observer.disconnect();
+        youratorApplyState.observer = null;
+      }
+      if (youratorApplyState.globalAbortController) {
+        youratorApplyState.globalAbortController.abort();
+        youratorApplyState.globalAbortController = null;
+      }
+      youratorApplyState.initialized = false;
+    },
+    { signal: globalAbort.signal },
+  );
+
+  scanForYouratorCheckResumePage();
+  setTimeout(() => scanForYouratorCheckResumePage(), 400);
+  setTimeout(() => scanForYouratorCheckResumePage(), 1200);
+}
+
+async function handleYouratorPostSubmitLanding() {
+  if (!isYouratorPage() || isYouratorCheckResumePage()) return;
+  const path = window.location.pathname.toLowerCase();
+  if (/\/(sign_in|login|users\/sign_in)\b/.test(path)) return;
+
+  const currentJobId = extractYouratorJobIdFromUrl(window.location.href);
+  const pending = await loadPendingYouratorApplySnapshot(currentJobId);
+  if (!pending || !pending.link) return;
+
+  const landingKey = `${pending.jobId || pending.link}::${pending.savedAt}::${window.location.href}`;
+  if (youratorApplyState.handledLandingKey === landingKey) return;
+
+  const normUrl = normalizeJobUrl(pending.link);
+  if (
+    isYouratorUrlSyncedInSession(normUrl) ||
+    youratorApplyState.inFlightAppliedUrls.has(normUrl)
+  ) {
+    youratorApplyState.handledLandingKey = landingKey;
+    clearPendingYouratorApplySnapshot(pending.jobId);
+    return;
+  }
+
+  if (hasYouratorApplyFailureAlert(document)) {
+    return;
+  }
+
+  const isSameJob =
+    isYouratorJobPage() &&
+    normUrl === normalizeJobUrl(getYouratorCanonicalJobUrl());
+  const isAppliedRoute =
+    /\/(applied|apply_success|apply_complete|applications|apply_records|applied_jobs)\b/.test(
+      path,
+    ) || /\/jobs\/\d+\/(?:apply|applied|complete|success)\b/.test(path);
+  const hasExplicitSuccess =
+    hasYouratorApplySuccessSignal() ||
+    (isSameJob && isYouratorJobPageMarkedApplied()) ||
+    isAppliedRoute;
+
+  if (hasExplicitSuccess) {
+    youratorApplyState.handledLandingKey = landingKey;
+    const res = await syncYouratorAppliedToSheet(pending);
+    if (res?.ok) {
+      clearPendingYouratorApplySnapshot(pending.jobId);
+    }
+    return;
+  }
+
+  // If redirected back to the same job page right after clicking 確定投遞 without an explicit
+  // banner (e.g., transient flash toast), offer a non-intrusive 1-click confirmation toast
+  // rather than silently risking a false positive.
+  if (isSameJob && Date.now() - (pending.savedAt || 0) <= 2 * 60 * 1000) {
+    youratorApplyState.handledLandingKey = landingKey;
+    clearPendingYouratorApplySnapshot(pending.jobId);
+    const cvHint = pending.cvVersion ? `（${pending.cvVersion}）` : "";
+    showYouratorAppliedFallbackToast(
+      pending,
+      `已從 Yourator 投遞頁返回，若剛剛已送出可一鍵標記 Applied${cvHint} 至 Google Sheet。`,
+    );
+  }
+}
+
+if (isYouratorCheckResumePage()) {
+  initYouratorCheckResumeWatcher();
+} else if (isYouratorPage() && !isYouratorJobPage()) {
+  handleYouratorPostSubmitLanding();
+}
+
+window.__jobTrackerSnapshotYouratorApply = () => {
+  return snapshotYouratorApplyPage(
+    youratorApplyState.activeTextareaEl || findYouratorCoverLetterTextarea(),
+  );
+};
+
+window.__jobTrackerTestYouratorAppliedSync = async (overrides = {}) => {
+  const base = isYouratorCheckResumePage()
+    ? window.__jobTrackerSnapshotYouratorApply()
+    : {
+        link: getYouratorCanonicalJobUrl(),
+        company: scrapeCurrentPage().company || "",
+        role: scrapeCurrentPage().role || "",
+        cvVersion: String(currentRecord?.cvVersion || "").trim(),
+        appliedDate: getTodayLocalYmd(),
+      };
+  const snapshot = {
+    ...base,
+    ...(overrides.link ? { link: overrides.link } : {}),
+    ...(overrides.company !== undefined ? { company: overrides.company } : {}),
+    ...(overrides.role !== undefined ? { role: overrides.role } : {}),
+    ...(overrides.cvVersion !== undefined
+      ? { cvVersion: String(overrides.cvVersion).trim() }
+      : {}),
+    ...(overrides.appliedDate !== undefined
+      ? { appliedDate: String(overrides.appliedDate).trim() }
+      : {}),
+  };
+  if (overrides.coverLetter !== undefined) {
+    const cl = String(overrides.coverLetter).trim();
+    if (cl) snapshot.coverLetter = cl;
+    else delete snapshot.coverLetter;
+  }
+
+  if (overrides.resetDedupe !== false) {
+    clearYouratorUrlSyncedInSession(normalizeJobUrl(snapshot.link));
+  }
+
+  if (overrides.dryRun) {
+    console.log("[JTS-Test-Yourator] Dry-run snapshot:", snapshot);
+    return { ok: true, dryRun: true, snapshot };
+  }
+
+  if (overrides.simulateTimeout) {
+    console.log(
+      "[JTS-Test-Yourator] Showing fallback toast with snapshot:",
+      snapshot,
+    );
+    showYouratorAppliedFallbackToast(snapshot);
+    return { ok: true, simulatedTimeout: true, snapshot };
+  }
+
+  console.log(
+    "[JTS-Test-Yourator] Sending MARK_JOB_APPLIED with snapshot:",
+    snapshot,
+  );
+  const res = await syncYouratorAppliedToSheet(snapshot, { force: true });
+  console.log("[JTS-Test-Yourator] Result:", res);
+  return res;
+};
+
 // Safe dev test hooks (available in DevTools Console when switched to the "Job Tracker Sync" isolated context).
 // Never clicks 104 submit buttons or triggers any real 104 application.
 window.__jobTrackerSnapshot104Modal = () => {
@@ -5873,6 +7614,21 @@ setInterval(async () => {
     init104ApplyModalWatcher();
   }
 
+  if (isYouratorCheckResumePage()) {
+    if (!youratorApplyState.initialized) {
+      initYouratorCheckResumeWatcher();
+    } else {
+      scanForYouratorCheckResumePage();
+    }
+  } else if (isYouratorPage()) {
+    if (youratorApplyState.activeTextareaEl) {
+      teardownYouratorApplyHelper({ keepSubmitWatcher: false });
+    }
+    if (!isYouratorJobPage()) {
+      await handleYouratorPostSubmitLanding();
+    }
+  }
+
   const jobKey = getCurrentJobReadyKey();
 
   if (!jobKey) {
@@ -5897,9 +7653,11 @@ setInterval(async () => {
     const nextCanonicalNorm = normalizeJobUrl(
       is104JobPage()
         ? get104CanonicalJobUrl()
-        : isLinkedInPage()
-          ? getLinkedInCanonicalUrl()
-          : location.href.split("?")[0].split("#")[0].replace(/\/+$/, ""),
+        : isYouratorPage()
+          ? getYouratorCanonicalJobUrl()
+          : isLinkedInPage()
+            ? getLinkedInCanonicalUrl()
+            : location.href.split("?")[0].split("#")[0].replace(/\/+$/, ""),
     );
     const sameUrlAlreadyLoaded =
       prevJobKey === null &&
@@ -5918,7 +7676,7 @@ setInterval(async () => {
     const drawer = document.getElementById("jts-drawer");
     if (drawer) drawer.style.display = "none";
 
-    if (jobKey.endsWith("::104_CLOSED")) {
+    if (jobKey.endsWith("::104_CLOSED") || jobKey.endsWith("::YOURATOR_CLOSED")) {
       await handleClosed104JobPage();
       return;
     }
@@ -5928,14 +7686,21 @@ setInterval(async () => {
     await syncWithSheet();
     if (is104JobPage()) {
       scanFor104ApplyModal();
+    } else if (isYouratorJobPage()) {
+      await handleYouratorPostSubmitLanding();
     }
   } else if (!document.getElementById("jts-trigger-btn")) {
-    if (jobKey.endsWith("::104_CLOSED")) {
+    if (jobKey.endsWith("::104_CLOSED") || jobKey.endsWith("::YOURATOR_CLOSED")) {
       return;
     }
 
     scrapedCache = scrapeCurrentPage();
     injectButton("+ Track Job", false);
     await syncWithSheet();
+    if (isYouratorJobPage()) {
+      await handleYouratorPostSubmitLanding();
+    }
+  } else if (isYouratorJobPage()) {
+    await handleYouratorPostSubmitLanding();
   }
 }, 400);

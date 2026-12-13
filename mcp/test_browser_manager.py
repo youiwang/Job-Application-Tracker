@@ -513,12 +513,29 @@ class TestScraperFallbacksAndServerLifespan(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(cleared["ok"])
                 self.assertEqual(cleared["cleared"], ["104.com.tw"])
 
+                fake_mgr.trigger_cooldown("104.com.tw", "test 403", duration_seconds=120.0)
+                fake_ctx.pages = [_FakePage(title="104"), _FakePage(title="Cake")]
+                warmup = await server.warmup_browser(
+                    urls=["https://www.104.com.tw", "https://www.cake.me/jobs"],
+                    clear_cooldowns=True,
+                )
+                self.assertTrue(warmup["ok"])
+                self.assertFalse(warmup["headless"])
+                self.assertEqual(warmup["openedUrls"], ["https://www.104.com.tw", "https://www.cake.me/jobs"])
+                self.assertEqual(warmup["clearedCooldowns"], ["104.com.tw"])
+
+                switched = await server.set_browser_mode(headless=True)
+                self.assertTrue(switched["ok"])
+                self.assertTrue(switched["headless"])
+
         self.assertTrue(fake_ctx.closed)
         self.assertIsNone(browser_manager.get_active_browser_manager())
 
         tool_names = {t.name for t in server.mcp._tool_manager.list_tools()}
         self.assertIn("get_browser_status", tool_names)
         self.assertIn("clear_browser_cooldown", tool_names)
+        self.assertIn("warmup_browser", tool_names)
+        self.assertIn("set_browser_mode", tool_names)
 
 
 if __name__ == "__main__":

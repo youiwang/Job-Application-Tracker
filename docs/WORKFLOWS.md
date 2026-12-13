@@ -36,7 +36,7 @@ Uses presets, watchlists, and title/company exclusions defined in `shared/search
 ### Method B: Browsing + 104 Saved Jobs (`JobStore`)
 - While browsing 104, click 104's native `☆ 儲存` on interesting listings.
 - Visit `https://pda.104.com.tw/work/JobStore?status=notApply` (or click **⚡ 前往 104 儲存工作** in the extension popup) to see inline badges (`🆕 未建檔`, `🤖 待 MCP 評分`, or `✓ Tier A (25分)`) next to every saved job.
-- On Google Careers, TrendAI (Workday), Greenhouse, or LinkedIn (including `/jobs/search-results/?currentJobId=...` split-pane view), open any job page and use the `+ Track Job` button (placed next to LinkedIn's Apply/Save bar or floating bottom-right).
+- On Yourator, Google Careers, TrendAI (Workday), Greenhouse, or LinkedIn (including `/jobs/search-results/?currentJobId=...` split-pane view), open any job page and use the `+ Track Job` button (placed inside Yourator's right-column button stack, next to LinkedIn's Apply/Save bar, or floating bottom-right).
 
 ---
 
@@ -75,7 +75,7 @@ Best when you want to use ChatGPT / Gemini Web without MCP:
 > **Prerequisites (one-time setup):**
 > - Create `shared/cover_letter_voice.md` from `shared/cover_letter_voice.example.md` with 1–2 real messages you wrote so drafts match your natural tone.
 > - Optional but strongly recommended: build `shared/evidence_bank.md` via `interview_resume_evidence` so every bullet and claim is grounded in verified metrics and ownership boundaries.
-> - Make sure your MCP client's `job-tracker` entry points to `<repo>/mcp/server.py` (with Upgrade A tools loaded: `get_tailoring_context`, `save_confirmed_evidence`, `save_tailoring_draft`, `record_tailoring_result`) and that `apps-script/code.gs` is deployed as a **New version** (34 columns including Col `AH: Cover Letter`).
+> - Make sure your MCP client's `job-tracker` entry points to `<repo>/mcp/server.py` and `apps-script/code.gs` is deployed.
 
 ### Step 3.0 (Optional, Reusable): Sync Master Resume or Build Your Evidence Bank
 - **Sync from LaTeX / Markdown / Plain-Text Resume:** Paste your updated resume and run `sync_resume_to_profile` (calls `get_candidate_docs` → `sync_candidate_profile`). MCP updates `shared/profile.md`, `shared/evidence_bank.md` (`merge` or `replace`), and optionally `shared/cover_letter_voice.md`, then automatically mirrors `shared/{config.json, profile.md, rubric.md}` into `extension/shared/`.
@@ -125,7 +125,28 @@ On 104, `選擇履歷` selects from your pre-created 104 resumes (e.g., `Data En
    - The extension **never** clicks `確認送出` automatically and **never** touches the `儲存此次修改` / `新增自我推薦信` checkboxes.
    - Review your selected resume and cover letter, then manually click **`確認送出`**.
 
-### Non-104 Boards (Greenhouse / Workday / LinkedIn / Google Careers)
+### Yourator Native Apply Page (`/check_resume`) HITL Autofill & Post-Submit Sync
+- On Yourator job pages (`/companies/<slug>/jobs/<id>`), click **`+ Track Job`** right under `收藏職缺` (including closed-job detection).
+- On Yourator's native apply page (`/companies/<slug>/jobs/<id>/check_resume`), the extension displays the amber **`📄 Sheet 指定履歷`** badge under `選擇本次投遞之履歷表` and the **`✨ 填入客製自薦信`** helper bar above `自我推薦信`.
+- Manually clicking **`確定投遞`** passively snapshots the selected resume, date, and final cover letter and syncs `Applied` to Google Sheets upon confirmation (with a 1-click fallback toast).
+- *Note:* External third-party redirect modals (`即將前往其他平台投遞履歷`) are intentionally not auto-tracked; track the job on its Yourator page and update status to `Applied` manually after submitting externally.
+
+### Playwright Dual-Mode Apply via MCP (`apply_to_job` / `apply_to_jobs_batch` / `apply_jobs`)
+
+> **One-time prerequisite:** Close/pause the MCP server once and run `uv run --directory mcp python browser_login.py https://www.104.com.tw https://www.yourator.co` to persist your login session in `mcp/browser_profile/`.
+
+You can choose your preferred mode on every run (or set `JOB_TRACKER_APPLY_DEFAULT_MODE=prefill|auto_submit`):
+
+- **Mode A — `mode="prefill"` (Default, Semi-Auto Visible Review):**
+  - Automatically switches Playwright to a **visible Chrome window**, opens the 104 `?apply-form` modal (or Yourator `/check_resume`), selects the exact resume matching Sheet Col `Y` (`cvVersion`), fills Sheet Col `AH` (`coverLetter`), and **stops before clicking Submit**.
+  - Review the form (including any company screening questions) and click **`確認送出`** / **`確定投遞`** yourself — a passive background watcher detects confirmation and automatically calls `markApplied` to sync Google Sheets.
+- **Mode B — `mode="auto_submit"` (Confirmed Auto-Submit with Safety Valves):**
+  - **2-step confirmation gate:** Calling with `confirm_submit=False` (default) NEVER opens a browser — it returns a preview table (`company`, `role`, `cvVersion`, `coverLetter`, char count, blocking issues). Only after you explicitly confirm does the AI re-call with `confirm_submit=True`.
+  - **Hard safety valves:** Automatically aborts (`needs_manual_review`) if the resume dropdown does not exactly match `cvVersion`, if the 104 cover letter exceeds 2,000 chars, if extra company screening questions (`應徵問題` / `企業提問`) are detected, or if a login wall / CAPTCHA appears.
+  - Batch calls are capped at **5 jobs per call** with **8–15s randomized pacing** between submissions, and sync `Applied` to Google Sheets upon explicit confirmation.
+  - *Yourator note:* External third-party ATS redirects (`即將前往其他平台投遞履歷`) are automatically detected and skipped (`external_platform_unsupported`).
+
+### Non-104/Yourator Boards (Greenhouse / Workday / LinkedIn / Google Careers)
 - Open the generated Markdown pack in `drafts/<YYYYMMDD>_<company>_<role>.md` for your resume edit checklist and copy-ready cover letter / application answers.
 - After submitting, update status to `Applied` via the `+ Track Job` drawer (auto-fills `appliedDate` if blank) or via MCP `save_job` / `batch_update_status`.
 
@@ -141,6 +162,10 @@ On 104, `選擇履歷` selects from your pre-created 104 resumes (e.g., `Data En
 - **10-second fallback safety net:** If 10 seconds pass and DOM detection is inconclusive (e.g., 104 changed a class name), a non-blocking toast appears with a 1-click **`✓ 標記已投遞 (Applied)`** button preloaded with the captured snapshot (`cvVersion`, `appliedDate`, `coverLetter`).
 - **Untracked job (`notFound: true`):** If the job row does not exist in Google Sheets yet, a toast offers **`+ Track Job (Applied)`**, opening the drawer pre-populated with `status: "Applied"`, `appliedDate`, `cvVersion`, and `coverLetter`.
 - **Safe DevTools verification:** On any 104 job page, switch DevTools Console to the **`Job Tracker Sync`** context and call `window.__jobTrackerSnapshot104Modal()` or `window.__jobTrackerTestAppliedSync({ link, cvVersion, dryRun: true })` to verify snapshot/Sheet sync on a test row without submitting on 104.
+
+### Sync Agent-Discovered Wishlist Jobs Back to 104 JobStore (`save_104_jobs_to_jobstore`)
+- Jobs discovered by MCP `find_jobs` live in Google Sheets but aren't automatically bookmarked in your 104 account's **儲存工作 → 未應徵** (`JobStore?status=notApply`).
+- Call `save_104_jobs_to_jobstore()` (default: `tiers=["Tier S", "Tier A", "Tier B"]`, `limit=10`, max 20) to pre-check JobStore, skip already-saved roles, click `☆ 儲存` on unsaved 104 roles with 3–6s pacing, and report any `closed` or `already_applied` roles found along the way. Pass `dry_run=True` to preview first, or `tiers=["ALL"]` to include Tier C / unscored rows.
 
 ### Periodic Batch Hygiene (`JobStore` & Closed Detection)
 - **Sync past 104 applications:** Open `https://pda.104.com.tw/work/JobStore?status=apply` → click **✅ Sync Applied** to batch-update `Wishlist` rows you already applied to.
@@ -200,7 +225,14 @@ Use these directly in Antigravity, Claude Desktop, Claude Code, or Cursor with t
 先整理成表格讓我一次審核與微調；等我確認後，再逐一呼叫 save_tailoring_draft 與 record_tailoring_result 寫回 Sheet，最後列出所有可直接點擊的 ?apply-form 連結。
 ```
 
-### 7. Batch Status Update via MCP
+### 7. Apply via Playwright (Choose Mode A `prefill` or Mode B `auto_submit`)
+```text
+請用 job-tracker MCP 的 apply_jobs 幫我投遞這幾個已客製化自薦信的 104 / Yourator 職缺：
+- 若我要自己最後把關再按送出：使用 mode="prefill"（開啟可見 Chrome 自動選履歷＋填自薦信，停在確認送出前）
+- 若我要確認清單後自動送出：先用 mode="auto_submit", confirm_submit=False 列出預覽表給我核對，等我明確說「確認送出」後再執行 confirm_submit=True
+```
+
+### 8. Batch Status Update via MCP
 ```text
 請用 job-tracker MCP 的 batch_update_status，將以下職缺狀態更新為 Rejected / Closed：<列出公司與職稱或連結>
 ```

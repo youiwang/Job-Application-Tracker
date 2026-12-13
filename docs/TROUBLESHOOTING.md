@@ -31,6 +31,7 @@ This is a rate limit, not a login issue. `search_workday()` deduplicates keyword
 | `JOB_TRACKER_BROWSER_PROFILE_DIR` | `mcp/browser_profile` | Custom absolute path for persistent cookies/session storage |
 | `JOB_TRACKER_COOLDOWN_SECONDS` | `900` | Domain cooldown duration (seconds) after an anti-bot block or HTTP `429` |
 | `JOB_TRACKER_BROWSER_NAV_DELAY_MIN` / `_MAX` | `2.5` / `5.5` | Randomized per-domain navigation delay window (seconds) |
+| `JOB_TRACKER_APPLY_DEFAULT_MODE` | `prefill` | Default Playwright apply mode (`prefill` for Mode A visible review, or `auto_submit` for Mode B preview-then-submit) |
 
 ---
 

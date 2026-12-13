@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 import http_104
+import job_fetcher
 import job_finder
 import server
 from job_fetcher import (
@@ -34,6 +35,10 @@ class TestMCPServer(unittest.TestCase):
             "compute_score_preview",
             "fetch_job_posting",
             "fetch_job_postings_batch",
+            "get_browser_status",
+            "clear_browser_cooldown",
+            "warmup_browser",
+            "set_browser_mode",
             "list_jobs",
             "lookup_job",
             "save_job",
@@ -156,6 +161,15 @@ class TestMCPServer(unittest.TestCase):
         )
         self.assertEqual(valid["scoreComp"], 4)
         self.assertIn("lastSynced", valid)
+
+        with_freshness = server._sanitize_record(
+            {
+                "company": "TestCo",
+                "role": "AI Engineer",
+                "postingFreshness": "2026-12-10｜2 天內聯絡過求職者｜徵才行為活躍",
+            }
+        )
+        self.assertEqual(with_freshness["postingFreshness"], "2026-12-10｜2 天內聯絡過求職者｜徵才行為活躍")
 
         with self.assertRaises(ValueError):
             server._sanitize_record({"status": "InvalidStatus"})
@@ -693,6 +707,64 @@ class TestWorkdayAnd104Throttling(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(merged["skippedStale"], 1)
         self.assertEqual([j["company"] for j in merged["jobs"]], ["Google"])
+
+    def test_parse_yourator_html_job_full_sections(self) -> None:
+        html = """
+        <!doctype html>
+        <html lang="zh-TW">
+          <body>
+            <section class="basic-info row">
+              <div class="basic-info__title"><h1>Generative AI Engineer / 生成式AI工程師</h1></div>
+              <div class="basic-info__title--subtitle"><h4><a href="/companies/pic-net">統一資訊股份有限公司</a></h4></div>
+              <div class="basic-info__icons">
+                <div class="basic-info__icon basic-info__icon--type"><p class="basic-info__job_type"><a href="/jobs">正職</a></p></div>
+                <div class="basic-info__icon basic-info__icon--location"><p class="basic-info__address"><a href="/jobs">台灣 臺北市</a></p></div>
+                <div class="basic-info__icon basic-info__icon--location"><p class="basic-info__address">台北市內湖區瑞光路581號</p></div>
+                <div class="basic-info__icon basic-info__icon--last_updated_at"><p>最近更新於 2026-12-11</p></div>
+              </div>
+            </section>
+            <section class="job-description">
+              <div class="job__content">
+                <div>
+                  <h2 class="job-heading">工作內容</h2>
+                  <section class="content__area"><p>Build LLM agents and RAG pipelines.</p></section>
+                </div>
+                <div>
+                  <h2 class="job-heading">條件要求</h2>
+                  <section class="content__area"><p>Python, FastAPI, LangGraph, hybrid work supported.</p></section>
+                </div>
+                <div>
+                  <h2 class="job-heading">員工福利</h2>
+                  <section class="content__area"><p>彈性工時與年終獎金</p></section>
+                </div>
+                <div>
+                  <h2 class="job-heading">薪資範圍</h2>
+                  <section class="content__area">面議（經常性薪資達4萬元）</section>
+                </div>
+              </div>
+            </section>
+          </body>
+        </html>
+        """
+        parsed = job_fetcher._parse_yourator_html_job(
+            "https://www.yourator.co/companies/pic-net/jobs/48893/check_resume",
+            html,
+        )
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["source"], "Yourator")
+        self.assertEqual(parsed["link"], "https://www.yourator.co/companies/pic-net/jobs/48893")
+        self.assertEqual(parsed["company"], "統一資訊股份有限公司")
+        self.assertEqual(parsed["role"], "Generative AI Engineer / 生成式AI工程師")
+        self.assertEqual(parsed["location"], "台灣 臺北市 · 台北市內湖區瑞光路581號")
+        self.assertEqual(parsed["rawSalary"], "面議（經常性薪資達4萬元）")
+        self.assertEqual(parsed["region"], "TW")
+        self.assertEqual(parsed["visa"], "Local (TW)")
+        self.assertEqual(parsed["workMode"], "Hybrid")
+        self.assertIn("【工作內容】", parsed["jdText"])
+        self.assertIn("【條件要求】", parsed["jdText"])
+        self.assertIn("LangGraph", parsed["jdText"])
+        self.assertIn("【員工福利】", parsed["jdText"])
+        self.assertIn("【薪資範圍】", parsed["jdText"])
 
 
 if __name__ == "__main__":

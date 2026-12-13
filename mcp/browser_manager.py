@@ -232,6 +232,7 @@ class BrowserManager:
         self._domain_last_nav: dict[str, float] = {}
         self._domain_cooldowns: dict[str, tuple[float, str]] = {}
         self._last_start_error: str | None = None
+        self._background_tasks: set[asyncio.Task[Any]] = set()
 
     @classmethod
     def from_env(cls) -> BrowserManager:
@@ -408,6 +409,15 @@ class BrowserManager:
             self._context = context
             self._active_channel = used_channel
             self._last_start_error = None
+            if hasattr(context, "on"):
+                def _on_context_closed(*_: Any) -> None:
+                    if self._context is context:
+                        self._context = None
+                        self._active_channel = None
+                try:
+                    context.on("close", _on_context_closed)
+                except Exception:
+                    pass
             print(
                 f"[job-tracker-mcp] Playwright Persistent Context started "
                 f"(channel={used_channel}, headless={self.headless}, profile={self.user_data_dir})",
@@ -415,8 +425,102 @@ class BrowserManager:
             )
             return self._context
 
+    async def ensure_mode(self, *, headless: bool) -> Any:
+        """Ensure the persistent BrowserContext is running in the requested headless/headed mode.
+
+        If already running with the same `headless` flag, reuses the existing context without restart.
+        If switching between headless and headed (e.g., for interactive prefill review), cleanly closes
+        the previous context so Chromium releases the `browser_profile/` lock before relaunching.
+        """
+        if not self.enabled:
+            self._last_start_error = "Playwright is disabled via JOB_TRACKER_PLAYWRIGHT_ENABLED=false"
+            return None
+        if self._context is not None and self.headless == headless:
+            return self._context
+        if self._context is not None and self.headless != headless:
+            print(
+                f"[job-tracker-mcp] Switching Playwright context headless={self.headless} -> {headless}",
+                file=sys.stderr,
+            )
+            await self.stop()
+        self.headless = headless
+        return await self.start()
+
+    async def open_warmup_tabs(
+        self,
+        urls: list[str] | None = None,
+        *,
+        clear_cooldowns: bool = True,
+        timeout_ms: int = 20000,
+    ) -> dict[str, Any]:
+        """Switch the shared persistent profile to visible headed mode and open warmup/login tabs.
+
+        Avoids Chromium `exitCode=21` (`PROFILE_IN_USE`) because it cleanly stops the in-process
+        headless context before launching the visible window on the same `browser_profile/`.
+        """
+        targets = [u.strip() for u in (urls or []) if isinstance(u, str) and u.strip()]
+        if not targets:
+            targets = ["https://www.104.com.tw", "https://www.cake.me/jobs"]
+
+        ctx = await self.ensure_mode(headless=False)
+        if ctx is None:
+            return {
+                "ok": False,
+                "error": self._last_start_error or "Failed to launch visible Playwright browser.",
+                **self.get_status(),
+            }
+
+        opened: list[str] = []
+        errors: dict[str, str] = {}
+        existing_pages = list(getattr(ctx, "pages", []) or [])
+        reusable_blank = (
+            existing_pages[0]
+            if existing_pages and str(getattr(existing_pages[0], "url", "") or "") in ("", "about:blank")
+            else None
+        )
+
+        for idx, url in enumerate(targets):
+            try:
+                page = reusable_blank if (idx == 0 and reusable_blank is not None) else await ctx.new_page()
+                await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                opened.append(url)
+            except Exception as exc:
+                errors[url] = f"{type(exc).__name__}: {exc}"
+
+        cleared: list[str] = []
+        if clear_cooldowns:
+            for url in targets:
+                cleared.extend(self.clear_cooldown(url))
+            cleared = sorted(set(cleared))
+
+        return {
+            "ok": True,
+            "openedUrls": opened,
+            "errors": errors,
+            "clearedCooldowns": cleared,
+            "message": (
+                "Visible browser is open on the shared mcp/browser_profile. "
+                "Complete any login or verification in the window, then let the agent resume "
+                "(optionally call set_browser_mode(headless=True) afterwards to return to background mode)."
+            ),
+            **self.get_status(),
+        }
+
+    def register_background_task(self, task: asyncio.Task[Any]) -> None:
+        """Track an auxiliary watcher task (e.g. prefill post-submit observer) so shutdown cancels it cleanly."""
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
     async def stop(self) -> None:
         """Close the persistent BrowserContext and stop Playwright cleanly."""
+        tasks = list(self._background_tasks)
+        self._background_tasks.clear()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
         async with self._start_lock:
             ctx = self._context
             pw = self._playwright

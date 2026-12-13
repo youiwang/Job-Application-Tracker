@@ -475,18 +475,180 @@ async def fetch_workday_job(url: str) -> dict[str, Any]:
     return await fetch_generic_html_job(url)
 
 
+def _parse_yourator_html_job(url: str, html_text: str, rendered_text: str = "") -> dict[str, Any]:
+    soup = BeautifulSoup(html_text, "html.parser")
+    json_ld = _extract_json_ld_job(soup)
+
+    role = ""
+    h1 = soup.select_one(".basic-info__title h1") or soup.find("h1")
+    if h1:
+        role = h1.get_text(" ", strip=True)
+    if not role and json_ld:
+        role = str(json_ld.get("title") or "").strip()
+
+    company = ""
+    comp_el = soup.select_one(".basic-info__title--subtitle h4 a") or soup.select_one(
+        ".basic-info__title--subtitle a[href^='/companies/']"
+    )
+    if comp_el:
+        company = comp_el.get_text(" ", strip=True)
+    if not company and json_ld and isinstance(json_ld.get("hiringOrganization"), dict):
+        company = str(json_ld["hiringOrganization"].get("name") or "").strip()
+
+    loc_parts: list[str] = []
+    for el in soup.select(".basic-info__icon--location .basic-info__address"):
+        txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+        if txt and txt not in loc_parts:
+            loc_parts.append(txt)
+    location = " · ".join(loc_parts)
+    if not location and json_ld:
+        loc = json_ld.get("jobLocation")
+        loc_list = loc if isinstance(loc, list) else ([loc] if loc else [])
+        for item in loc_list:
+            if isinstance(item, dict) and isinstance(item.get("address"), dict):
+                addr = item["address"]
+                joined = ", ".join(
+                    str(addr.get(k) or "").strip()
+                    for k in ("addressLocality", "addressRegion", "addressCountry")
+                    if addr.get(k)
+                )
+                if joined and joined not in loc_parts:
+                    loc_parts.append(joined)
+        location = "; ".join(loc_parts)
+
+    raw_salary = ""
+    jd_parts: list[str] = []
+    for h2 in soup.select(".job__content h2.job-heading, h2.job-heading"):
+        title = re.sub(r"\s+", " ", h2.get_text(" ", strip=True)).strip()
+        if not title or re.search(r"相關推薦職缺|相似職缺|相關連結", title):
+            continue
+        block = h2.parent
+        if not block:
+            continue
+        block_soup = BeautifulSoup(str(block), "html.parser")
+        for tag in block_soup.select("h2.job-heading, .apply, .apply-button, script, style"):
+            tag.decompose()
+        content = re.sub(r"\n{3,}", "\n\n", block_soup.get_text("\n", strip=True)).strip()
+        if not content:
+            continue
+        if re.search(r"薪資範圍|salary", title, re.IGNORECASE) and not raw_salary:
+            raw_salary = re.sub(r"\s+", " ", content).strip()
+        jd_parts.append(f"【{title}】\n{content}")
+
+    if not jd_parts:
+        result = _parse_generic_html_job(url, html_text, rendered_text=rendered_text)
+        result["source"] = "Yourator"
+        if not result.get("region") or result["region"] == "EU":
+            if not result.get("location") or _is_taiwan_location(result.get("location", "")):
+                result["region"] = "TW"
+                result["visa"] = "Local (TW)"
+        return result
+
+    jd_text = "\n\n".join(jd_parts)[:24000]
+    icons_text = " | ".join(
+        re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+        for el in soup.select(".basic-info__icons .basic-info__icon")
+        if "basic-info__icon--last_updated_at" not in (el.get("class") or [])
+    )
+
+    region = _infer_region(location, role) if location else "TW"
+    if region == "EU" and (not location or _is_taiwan_location(location)):
+        region = "TW"
+    visa = _infer_visa(region, jd_text)
+    work_mode = _infer_work_mode(f"{icons_text} {location} {role} {jd_text}")
+    canonical = re.sub(r"/check_resume/?$", "", url.split("?")[0].rstrip("/"), flags=re.IGNORECASE)
+
+    return {
+        "ok": True,
+        "closed": False,
+        "source": "Yourator",
+        "region": region,
+        "visa": visa,
+        "link": canonical,
+        "company": company,
+        "role": role,
+        "rawSalary": raw_salary,
+        "location": location,
+        "workMode": work_mode,
+        "jdText": jd_text,
+    }
+
+
 async def fetch_yourator_job(
     url: str,
     *,
     browser_manager: BrowserManager | None = None,
     use_browser: bool = False,
 ) -> dict[str, Any]:
-    result = await fetch_generic_html_job(url, browser_manager=browser_manager, use_browser=use_browser)
-    result["source"] = "Yourator"
-    if not result.get("region") or result["region"] == "EU":
-        if not result.get("location") or _is_taiwan_location(result.get("location", "")):
-            result["region"] = "TW"
-            result["visa"] = "Local (TW)"
+    active_browser = browser_manager if browser_manager is not None else get_active_browser_manager()
+    canonical = re.sub(r"/check_resume/?$", "", url.split("?")[0].rstrip("/"), flags=re.IGNORECASE)
+
+    async def _fetch_via_browser() -> dict[str, Any]:
+        assert active_browser is not None
+        page_res = await active_browser.fetch_page(canonical, scroll=True)
+        if page_res.status_code == 404:
+            return {
+                "ok": True,
+                "closed": True,
+                "source": "Yourator",
+                "link": canonical,
+                "message": "Yourator job posting returned HTTP 404 (likely closed).",
+            }
+        if not page_res.ok:
+            return {
+                "ok": False,
+                "closed": False,
+                "source": "Yourator",
+                "link": canonical,
+                "status_code": page_res.status_code,
+                "error": page_res.error or "Yourator Playwright fetch failed.",
+            }
+        parsed_job = _parse_yourator_html_job(page_res.final_url or canonical, page_res.html, rendered_text=page_res.text)
+        parsed_job["fetchedVia"] = "playwright"
+        return parsed_job
+
+    if use_browser and active_browser is not None:
+        return await _fetch_via_browser()
+
+    http_error: Exception | None = None
+    res: httpx.Response | None = None
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+            res = await client.get(
+                canonical,
+                headers={
+                    "User-Agent": USER_AGENT,
+                    "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+                },
+            )
+    except httpx.HTTPError as exc:
+        http_error = exc
+
+    if res is None:
+        if active_browser is not None:
+            return await _fetch_via_browser()
+        assert http_error is not None
+        raise http_error
+
+    if res.status_code == 404:
+        return {
+            "ok": True,
+            "closed": True,
+            "source": "Yourator",
+            "link": canonical,
+            "message": "Yourator job posting returned HTTP 404 (likely closed).",
+        }
+    if res.status_code in (403, 429, 999):
+        if active_browser is not None:
+            return await _fetch_via_browser()
+        res.raise_for_status()
+
+    res.raise_for_status()
+    result = _parse_yourator_html_job(str(res.url) or canonical, res.text)
+    if len(result.get("jdText") or "") < 200 and active_browser is not None:
+        browser_res = await _fetch_via_browser()
+        if browser_res.get("ok") and len(browser_res.get("jdText") or "") > len(result.get("jdText") or ""):
+            return browser_res
     return result
 
 

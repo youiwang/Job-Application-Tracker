@@ -32,6 +32,12 @@ from config_loader import (
 )
 from gas_client import AppsScriptClient
 from http_104 import aclose_104_session
+from job_applier import (
+    apply_to_jobs_batch_flow,
+    apply_to_single_job,
+    get_default_apply_mode,
+    save_104_jobs_to_jobstore_flow,
+)
 from job_fetcher import (
     compute_score_and_tier,
     fetch_job_posting as fetch_job_posting_from_web,
@@ -93,7 +99,8 @@ mcp = MCPServer(
     instructions=(
         "Automates job discovery, fit-checking, and logging in Google Sheets via Apps Script. "
         "Runs a shared Playwright Persistent Context (async_api) in server lifespan as an automatic fallback "
-        "for anti-bot HTTP 403s and JS-rendered job pages; inspect state with get_browser_status. "
+        "for anti-bot HTTP 403s and JS-rendered job pages; inspect state with get_browser_status, "
+        "and open a visible warmup/login window without profile lock conflicts via warmup_browser (or toggle headless via set_browser_mode). "
         "To discover new untracked jobs across 104, Greenhouse, Workday, Google Careers, Yourator, and Cake, "
         "call get_search_config and find_jobs (which deduplicates against Google Sheets by default). "
         "Before scoring any job, call get_candidate_profile and get_scoring_rubric so scores match the exact rubric. "
@@ -105,7 +112,12 @@ mcp = MCPServer(
         "save_confirmed_evidence, save approved packs via save_tailoring_draft, and log cvVersion via record_tailoring_result. "
         "When the user supplies an updated resume (LaTeX, Markdown, or plain text), call get_candidate_docs first "
         "to preserve existing preferences, then call sync_candidate_profile to update shared/profile.md, "
-        "shared/evidence_bank.md, and optional shared/cover_letter_voice.md and auto-mirror to extension/shared/."
+        "shared/evidence_bank.md, and optional shared/cover_letter_voice.md and auto-mirror to extension/shared/. "
+        "For applying to tailored 104 or Yourator native roles via Playwright, offer the user a choice between "
+        "mode='prefill' (Mode A: opens visible Chrome, selects cvVersion and fills coverLetter, stops before submit) "
+        "and mode='auto_submit' (Mode B: call first with confirm_submit=False to show the preview table, and ONLY "
+        "call with confirm_submit=True after explicit user approval). "
+        "Use save_104_jobs_to_jobstore to bookmark Sheet Wishlist 104 jobs (default Tier S/A/B) into 104 JobStore (儲存工作 → 未應徵)."
     ),
 )
 
@@ -540,6 +552,42 @@ def clear_browser_cooldown(domain: str = "", ctx: Context | None = None) -> dict
 
 
 @mcp.tool()
+async def warmup_browser(
+    urls: list[str] | None = None,
+    clear_cooldowns: bool = True,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """Open the shared Playwright persistent profile in a visible window for manual login or anti-bot verification.
+
+    Cleanly switches the in-process BrowserManager from headless to headed mode so Chromium never hits
+    `exitCode=21` (PROFILE_IN_USE). Defaults to opening 104 and Cake when `urls` is omitted.
+    """
+    manager = _resolve_browser_manager(ctx)
+    if manager is None:
+        return {"ok": False, "error": "No Playwright BrowserManager is active."}
+    return await manager.open_warmup_tabs(urls=urls, clear_cooldowns=clear_cooldowns)
+
+
+@mcp.tool()
+async def set_browser_mode(
+    headless: bool = True,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """Switch the shared Playwright Persistent Context between background (`headless=True`) and visible (`headless=False`) mode."""
+    manager = _resolve_browser_manager(ctx)
+    if manager is None:
+        return {"ok": False, "error": "No Playwright BrowserManager is active."}
+    res = await manager.ensure_mode(headless=headless)
+    if res is None:
+        return {
+            "ok": False,
+            "error": manager.get_status().get("lastStartError") or "Failed to switch browser mode.",
+            **manager.get_status(),
+        }
+    return {"ok": True, **manager.get_status()}
+
+
+@mcp.tool()
 async def list_jobs(
     status: str = "",
     tier: str = "",
@@ -547,15 +595,18 @@ async def list_jobs(
     unscored_only: bool = False,
     include_details: bool = False,
     limit: int = 100,
+    sheet_name: str = "",
 ) -> dict[str, Any]:
     """List tracked jobs from the Google Sheet with optional filtering.
 
     Set unscored_only=True to find jobs queued from the Chrome extension's MCP Mode that still need AI scoring.
     Set include_details=True to include location, workMode, comp, techStack, jdSummary, notes, and scores.
+    Pass `sheet_name` (e.g. 'Overseas') to query an alternate tab; leave empty for the default 'Applications' tab.
     """
     client = _get_client()
     need_details = include_details or unscored_only
-    res = await client.list_jobs(include_details=need_details)
+    sheet_kwargs = {"sheet_name": sheet_name.strip()} if sheet_name.strip() else {}
+    res = await client.list_jobs(include_details=need_details, **sheet_kwargs)
     if not res.get("ok"):
         return res
 
@@ -590,15 +641,22 @@ async def list_jobs(
 
 
 @mcp.tool()
-async def lookup_job(url: str = "", company: str = "", role: str = "") -> dict[str, Any]:
+async def lookup_job(
+    url: str = "",
+    company: str = "",
+    role: str = "",
+    sheet_name: str = "",
+) -> dict[str, Any]:
     """Look up a single tracked job in Google Sheets by normalized URL or company + role.
 
-    Returns the full 34-column record (including optional AH Cover Letter) if found.
+    Returns the full 35-column record (including optional AH Cover Letter and AI postingFreshness) if found.
+    Pass `sheet_name` (e.g. 'Overseas') to target an alternate tab; defaults to 'Applications'.
     """
     if not url and not (company and role):
         return {"ok": False, "error": "Provide either url, or both company and role."}
     client = _get_client()
-    return await client.lookup_job(url=url, company=company, role=role)
+    sheet_kwargs = {"sheet_name": sheet_name.strip()} if sheet_name.strip() else {}
+    return await client.lookup_job(url=url, company=company, role=role, **sheet_kwargs)
 
 
 @mcp.tool()
@@ -629,17 +687,21 @@ async def save_job(
     cv_version: str | None = None,
     applied_date: str | None = None,
     cover_letter: str | None = None,
+    posting_freshness: str | None = None,
+    sheet_name: str = "",
 ) -> dict[str, Any]:
     """Insert or update a single job in Google Sheets and auto-sort by Tier & Total Score.
 
     If row_index is omitted, checks for an existing row by normalized URL or company+role before inserting.
     Omit score_* fields to save an unscored Wishlist job.
+    Pass `sheet_name` (e.g. 'Overseas') to write to an alternate tab (auto-created from Applications template if missing).
     """
     client = _get_client()
+    sheet_kwargs = {"sheet_name": sheet_name.strip()} if sheet_name.strip() else {}
 
     resolved_row = row_index
     if not resolved_row:
-        existing = await client.lookup_job(url=link, company=company, role=role)
+        existing = await client.lookup_job(url=link, company=company, role=role, **sheet_kwargs)
         if existing.get("ok") and existing.get("found"):
             resolved_row = existing["record"].get("rowIndex")
 
@@ -670,35 +732,46 @@ async def save_job(
         "cvVersion": cv_version,
         "appliedDate": applied_date,
         "coverLetter": cover_letter,
+        "postingFreshness": posting_freshness,
     }
 
     clean_record = _sanitize_record(record)
-    return await client.save_job(clean_record)
+    return await client.save_job(clean_record, **sheet_kwargs)
 
 
 @mcp.tool()
-async def batch_upsert_jobs(records: list[dict[str, Any]]) -> dict[str, Any]:
+async def batch_upsert_jobs(
+    records: list[dict[str, Any]],
+    sheet_name: str = "",
+) -> dict[str, Any]:
     """Batch insert/update multiple job records in Google Sheets and auto-sort.
 
     Preserves existing status and interview date columns on updates unless `forceStatus: true` is set.
     Each record uses camelCase keys matching the rubric: company, role, link, region, visa, source,
     location, workMode, comp, techStack, mustHaveMatch, niceToHaveMatch, redFlags, cvAction,
-    scoreComp, scoreTech, scoreLoc, scoreCult, qolMod, jdSummary, notes (plus optional rowIndex, status).
+    scoreComp, scoreTech, scoreLoc, scoreCult, qolMod, jdSummary, notes (plus optional rowIndex, status,
+    cvVersion, coverLetter, postingFreshness for AI column 更新/活躍度).
+    Pass `sheet_name` (e.g. 'Overseas') to target an alternate tab (auto-created from Applications template if missing).
     """
     if not records:
         return {"ok": True, "inserted": 0, "updated": 0, "errors": []}
 
     sanitized = [_sanitize_record(r) for r in records]
     client = _get_client()
-    return await client.batch_upsert_jobs(sanitized)
+    sheet_kwargs = {"sheet_name": sheet_name.strip()} if sheet_name.strip() else {}
+    return await client.batch_upsert_jobs(sanitized, **sheet_kwargs)
 
 
 @mcp.tool()
-async def batch_update_status(updates: list[dict[str, Any]]) -> dict[str, Any]:
+async def batch_update_status(
+    updates: list[dict[str, Any]],
+    sheet_name: str = "",
+) -> dict[str, Any]:
     """Batch update status (e.g. 'Applied', 'Closed', 'Rejected', 'Ghosted') for existing jobs.
 
     Each item should contain `status` (required) and at least one locator (`rowIndex`, `link`, or `company`+`role`),
     plus optional `appliedDate` (YYYY-MM-DD, only written when currently blank).
+    Pass `sheet_name` (e.g. 'Overseas') to target an alternate tab; defaults to 'Applications'.
     """
     if not updates:
         return {"ok": True, "updated": 0, "skipped": 0, "errors": []}
@@ -714,7 +787,8 @@ async def batch_update_status(updates: list[dict[str, Any]]) -> dict[str, Any]:
         cleaned_updates.append(entry)
 
     client = _get_client()
-    return await client.batch_update_status(cleaned_updates)
+    sheet_kwargs = {"sheet_name": sheet_name.strip()} if sheet_name.strip() else {}
+    return await client.batch_update_status(cleaned_updates, **sheet_kwargs)
 
 
 @mcp.tool()
@@ -753,6 +827,7 @@ async def get_tailoring_context(
     refresh_jd: bool = False,
     include_company_research: bool = False,
     company_url: str = "",
+    sheet_name: str = "",
     ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Return a compact tailoring bundle for one job: Sheet fields, candidate docs, optional live JD + apply_analysis, and optional company research.
@@ -761,6 +836,7 @@ async def get_tailoring_context(
     Fetches live JD (with 104 apply_analysis) only when `refresh_jd=True` or when `jdSummary` is empty.
     Set `include_company_research=True` (recommended for Tier S / top Tier A deep tailoring) to also fetch
     104 company profile + official website business/product/tech excerpts and suggested web search queries.
+    Pass `sheet_name` (e.g. 'Overseas') to look up from an alternate tab; defaults to 'Applications'.
     """
     query = (job_url_or_query or "").strip()
     if not query:
@@ -768,19 +844,20 @@ async def get_tailoring_context(
 
     is_url, candidate_url = parse_job_url_or_104_id(query)
     client = _get_client()
+    sheet_kwargs = {"sheet_name": sheet_name.strip()} if sheet_name.strip() else {}
 
     matched_record: dict[str, Any] | None = None
     other_matches: list[dict[str, Any]] = []
 
     if is_url:
-        lookup_res = await client.lookup_job(url=candidate_url)
+        lookup_res = await client.lookup_job(url=candidate_url, **sheet_kwargs)
         if not lookup_res.get("ok"):
             return lookup_res
         if lookup_res.get("found") and isinstance(lookup_res.get("record"), dict):
             matched_record = lookup_res["record"]
 
     if matched_record is None:
-        list_res = await client.list_jobs(include_details=True)
+        list_res = await client.list_jobs(include_details=True, **sheet_kwargs)
         if not list_res.get("ok"):
             return list_res
         matches = match_tracked_jobs(list_res.get("jobs") or [], query)
@@ -790,6 +867,7 @@ async def get_tailoring_context(
                 url=str(best.get("link") or ""),
                 company=str(best.get("company") or ""),
                 role=str(best.get("role") or ""),
+                **sheet_kwargs,
             )
             if full_res.get("ok") and full_res.get("found") and isinstance(full_res.get("record"), dict):
                 matched_record = full_res["record"]
@@ -931,6 +1009,7 @@ async def record_tailoring_result(
     cv_version: str,
     cover_letter_text: str = "",
     note_append: str = "",
+    sheet_name: str = "",
 ) -> dict[str, Any]:
     """Record tailored CV version (col Y), Cover Letter (col AH), and optional note line (col V) for an existing Sheet row.
 
@@ -938,11 +1017,13 @@ async def record_tailoring_result(
     `cv_version` MUST strictly match one of those exact names instead of inventing ad-hoc labels.
     Strictly updates only cvVersion, optional coverLetter, optional appended notes, and lastSynced — never
     modifies status, scores, or interview dates. Returns a ready-to-click `apply_url` for 104 listings.
+    Pass `sheet_name` (e.g. 'Overseas') to update an alternate tab; defaults to 'Applications'.
     """
     raw_url = (job_url or "").strip()
     clean_cv_version = (cv_version or "").strip()
     clean_cover_letter = (cover_letter_text or "").strip()
     clean_note = (note_append or "").strip()
+    sheet_kwargs = {"sheet_name": sheet_name.strip()} if sheet_name.strip() else {}
 
     if not raw_url:
         raise ValueError("job_url must be a non-empty string.")
@@ -953,7 +1034,7 @@ async def record_tailoring_result(
     lookup_url = candidate_url if is_url else raw_url
 
     client = _get_client()
-    existing = await client.lookup_job(url=lookup_url)
+    existing = await client.lookup_job(url=lookup_url, **sheet_kwargs)
     if not existing.get("ok"):
         return existing
     if not existing.get("found") or not isinstance(existing.get("record"), dict) or not existing["record"].get("rowIndex"):
@@ -981,7 +1062,7 @@ async def record_tailoring_result(
         updated_fields.append("notes")
     updated_fields.append("lastSynced")
 
-    save_res = await client.save_job(patch_record)
+    save_res = await client.save_job(patch_record, **sheet_kwargs)
     if not save_res.get("ok"):
         return save_res
 
@@ -999,6 +1080,153 @@ async def record_tailoring_result(
     if apply_url:
         result["apply_url"] = apply_url
     return result
+
+
+@mcp.tool()
+async def mark_job_applied(
+    job_url: str = "",
+    company: str = "",
+    role: str = "",
+    cv_version: str = "",
+    applied_date: str = "",
+    cover_letter_text: str = "",
+    row_index: int | None = None,
+    sheet_name: str = "",
+) -> dict[str, Any]:
+    """Mark a tracked job row as Applied in Google Sheets via Apps Script `markApplied` without overwriting scores or notes."""
+    client = _get_client()
+    resolved_url = (job_url or "").strip()
+    if resolved_url:
+        is_url, candidate_url = parse_job_url_or_104_id(resolved_url)
+        if is_url:
+            resolved_url = candidate_url
+    return await client.mark_applied(
+        link=resolved_url,
+        company=company,
+        role=role,
+        status="Applied",
+        applied_date=(applied_date or "").strip() or datetime.now().strftime("%Y-%m-%d"),
+        cv_version=cv_version,
+        cover_letter=cover_letter_text,
+        row_index=row_index,
+        last_synced=_now_tw_str(),
+        sheet_name=sheet_name,
+    )
+
+
+@mcp.tool()
+async def apply_to_job(
+    job_url_or_query: str,
+    mode: str = "",
+    confirm_submit: bool = False,
+    cv_version: str = "",
+    cover_letter: str = "",
+    headless: bool | None = None,
+    sheet_name: str = "",
+    allow_reapply: bool = False,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """Apply to a 104 or Yourator native job posting using Playwright with user-selectable Mode A or Mode B.
+
+    Parameters:
+    - job_url_or_query: 104/Yourator job URL, bare 104 job ID, or company/role query matching a tracked Sheet row.
+    - mode:
+      - 'prefill' (Mode A, default unless JOB_TRACKER_APPLY_DEFAULT_MODE overrides): Opens a visible Chrome window,
+        selects the Sheet-specified `cvVersion` resume, fills `coverLetter`, and STOPS before clicking Submit so the
+        user reviews and clicks manually (with automatic passive Sheet sync once submitted).
+      - 'auto_submit' (Mode B): Automated resume selection, cover-letter fill, submission, and Sheet `Applied` sync.
+        Enforces strict safety valves (exact resume match, <=2000 chars on 104, zero extra screening questions,
+        zero CAPTCHA/login walls).
+    - confirm_submit: Safety gate for `mode='auto_submit'`. When False (default), returns a preview checklist without
+      opening a browser or submitting. Set True ONLY after explicit user approval.
+    - cv_version / cover_letter: Optional overrides; defaults to Sheet columns Y (`cvVersion`) and AH (`coverLetter`).
+    - headless: Ignored in `prefill` mode (always visible). For `auto_submit`, defaults to True (pass False to watch live).
+    - allow_reapply: When False (default), blocks re-applying if Sheet status is already Applied/Closed/etc.
+    """
+    client = _get_client()
+    browser_mgr = _resolve_browser_manager(ctx)
+    return await apply_to_single_job(
+        job_url_or_query=job_url_or_query,
+        mode=mode or get_default_apply_mode(),
+        confirm_submit=confirm_submit,
+        cv_version=cv_version,
+        cover_letter=cover_letter,
+        headless=headless,
+        sheet_name=sheet_name,
+        allow_reapply=allow_reapply,
+        client=client,
+        browser_manager=browser_mgr,
+    )
+
+
+@mcp.tool()
+async def apply_to_jobs_batch(
+    job_urls_or_queries: list[str],
+    mode: str = "",
+    confirm_submit: bool = False,
+    headless: bool | None = None,
+    sheet_name: str = "",
+    allow_reapply: bool = False,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """Apply sequentially to up to 5 tailored 104 / Yourator native jobs in Mode A (`prefill`) or Mode B (`auto_submit`).
+
+    In `mode='auto_submit'`, ALWAYS call with `confirm_submit=False` first to present the batch preview table to the user,
+    and only re-call with `confirm_submit=True` after explicit approval. Uses 8-15s randomized human pacing between
+    auto-submissions and stops immediately on login walls, CAPTCHAs, or domain cooldowns.
+    """
+    client = _get_client()
+    browser_mgr = _resolve_browser_manager(ctx)
+    return await apply_to_jobs_batch_flow(
+        job_urls_or_queries=job_urls_or_queries,
+        mode=mode or get_default_apply_mode(),
+        confirm_submit=confirm_submit,
+        headless=headless,
+        sheet_name=sheet_name,
+        allow_reapply=allow_reapply,
+        client=client,
+        browser_manager=browser_mgr,
+    )
+
+
+@mcp.tool()
+async def save_104_jobs_to_jobstore(
+    job_urls_or_ids: list[str] | None = None,
+    tiers: list[str] | None = None,
+    limit: int = 10,
+    dry_run: bool = False,
+    skip_jobstore_precheck: bool = False,
+    headless: bool = True,
+    sheet_name: str = "",
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """Bookmark tracked 104 Wishlist jobs from Google Sheets into 104's JobStore (儲存工作 → 未應徵) via Playwright.
+
+    Parameters:
+    - job_urls_or_ids: Optional explicit list of 104 job URLs or bare job IDs. When omitted, automatically selects
+      `Wishlist` 104 jobs from Google Sheets matching `tiers`.
+    - tiers: Tier filter when reading from Google Sheets. Defaults to `["Tier S", "Tier A", "Tier B"]`.
+      Pass `["ALL"]` to include Tier C and unscored Wishlist rows too.
+    - limit: Max jobs to process in one call (default 10, hard cap 20) with 3-6s human-like pacing.
+    - dry_run: When True, returns the matched Sheet candidate list without opening Playwright.
+    - skip_jobstore_precheck: When False (default) and >=2 jobs are queued, checks 104 JobStore?status=notApply once
+      first to skip already-saved jobs without opening their individual pages.
+    - headless: Defaults to True (pass False to watch the Chrome window live).
+    - sheet_name: Optional Google Sheet tab name; defaults to 'Applications'.
+    """
+    client = _get_client()
+    browser_mgr = _resolve_browser_manager(ctx)
+    return await save_104_jobs_to_jobstore_flow(
+        job_urls_or_ids=job_urls_or_ids,
+        tiers=tiers,
+        limit=limit,
+        dry_run=dry_run,
+        skip_jobstore_precheck=skip_jobstore_precheck,
+        headless=headless,
+        sheet_name=sheet_name,
+        client=client,
+        browser_manager=browser_mgr,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1182,6 +1410,32 @@ def sync_resume_to_profile(resume_text: str = "") -> str:
         f"(or pause for confirmation first if major preferences would be removed).\n"
         f"5. Summarize every updated file and remind me to click Reload on the Chrome Extension at `chrome://extensions` "
         f"whenever `extension/shared/profile.md` was synced."
+    )
+
+
+@mcp.prompt()
+def apply_jobs(mode: str = "", target: str = "") -> str:
+    """Apply to tailored 104 / Yourator Wishlist jobs using Playwright in user-chosen Mode A (prefill) or Mode B (auto_submit)."""
+    mode_line = (
+        f"Requested apply mode: `{mode.strip()}`.\n"
+        if mode.strip()
+        else "Ask me to choose between **Mode A (`prefill` — semi-auto visible review)** and **Mode B (`auto_submit` — confirmed auto-submit with safety valves)** if I haven't specified one.\n"
+    )
+    target_line = f"Target job(s): {target.strip()}\n" if target.strip() else "Target: ready Wishlist jobs in Google Sheets that already have both `cvVersion` and `coverLetter`.\n"
+    return (
+        f"Help me apply to tailored 104 / Yourator native job postings via Playwright:\n\n"
+        f"{target_line}{mode_line}\n"
+        f"Steps:\n"
+        f"1. If no specific URLs were given, call `list_jobs(status='Wishlist', include_details=True)` and filter to "
+        f"104 / Yourator roles that already have `cvVersion` and `coverLetter` populated.\n"
+        f"2. Confirm which mode I want to use:\n"
+        f"   - **Mode A (`mode='prefill'`)**: Opens a visible Chrome window, selects the specified resume, fills the "
+        f"cover letter, and pauses before clicking Submit (auto-syncing Sheet once I click Submit manually).\n"
+        f"   - **Mode B (`mode='auto_submit'`)**: First call `apply_to_job` / `apply_to_jobs_batch` with `confirm_submit=False` "
+        f"and show me a clean confirmation table (Company, Role, Resume Track, Cover Letter preview/length, Blocking Issues).\n"
+        f"3. For Mode B, **PAUSE FOR MY EXPLICIT APPROVAL** before calling again with `confirm_submit=True`. "
+        f"Never auto-submit without explicit confirmation.\n"
+        f"4. Report per-job outcomes clearly (submitted / prefilled / needs_manual_review with extra questions or resume mismatch / login_required)."
     )
 
 

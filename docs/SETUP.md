@@ -15,12 +15,12 @@ Create a Google Sheet with a tab named **`Applications`**. Starting at **row 4**
 |      A | Tier                         | Formula; never written by extension/MCP                                                                           |
 |      B | Total score                  | Formula; never written by extension/MCP                                                                           |
 |      C | Status                       | `Wishlist`, `Applied`, `OA/Take-home`, `1st Round`, `2nd Round`, `Final Round`, `Offer`, `Rejected`, `Ghosted`, or `Closed` |
-|      D | Region                       | `TW`, `US`, or `EU`                                                                                               |
-|      E | Company                      |                                                                                                                   |
-|      F | Role                         |                                                                                                                   |
-|      G | Location                     |                                                                                                                   |
-|      H | Work mode                    | `Onsite`, `Hybrid`, or `Remote`                                                                                   |
-|      I | Visa / relocation            | `Local (TW)`, `Visa Sponsored + Reloc`, `Visa Sponsored Only`, `No Sponsorship`, or `Unclear`                     |
+|      D | Source                       | 104, Google Careers, Workday, Greenhouse, LinkedIn, Yourator, Cake, or custom board                               |
+|      E | Link                         | Canonical job URL                                                                                                 |
+|      F | Company                      |                                                                                                                   |
+|      G | Role                         |                                                                                                                   |
+|      H | Location                     |                                                                                                                   |
+|      I | Work mode                    | `Onsite`, `Hybrid`, or `Remote`                                                                                   |
 |      J | Compensation / total package |                                                                                                                   |
 |      K | Tech stack                   |                                                                                                                   |
 |      L | Must-have match              |                                                                                                                   |
@@ -34,8 +34,8 @@ Create a Google Sheet with a tab named **`Applications`**. Starting at **row 4**
 |      T | QoL modifier                 | Integer, -2–2                                                                                                     |
 |      U | JD summary                   |                                                                                                                   |
 |      V | Notes                        |                                                                                                                   |
-|      W | Link                         | Canonical job URL                                                                                                 |
-|      X | Source                       | 104, Google Careers, Workday, Greenhouse, LinkedIn, Yourator, Cake, or custom board                               |
+|      W | Region                       | `TW`, `US`, or `EU`                                                                                               |
+|      X | Visa / relocation            | `Local (TW)`, `Visa Sponsored + Reloc`, `Visa Sponsored Only`, `No Sponsorship`, or `Unclear`                     |
 |      Y | CV version                   | Matches `Resume Tracks Available` in `shared/profile.md`                                                          |
 |      Z | Applied date                 | `YYYY-MM-DD` (local timezone)                                                                                     |
 |     AA | OA / test date               |                                                                                                                   |
@@ -65,9 +65,9 @@ Create a Google Sheet with a tab named **`Applications`**. Starting at **row 4**
    - Execute as: **Me**
    - Who has access: **Anyone**
 5. Copy the `/exec` deployment URL.
-6. Run `updateScoringFormulas()` once in the Apps Script editor (and optionally `setupSkillGapSchema()` for the `Skill Gap 統計` tab). Reload the Sheet and run **Job Tracker → 🏷️ 更新狀態下拉選單 (加入 Closed)** if using dropdown validation on column `C`.
+6. Run `updateScoringFormulas()` once in the Apps Script editor (and optionally `setupSkillGapSchema()` for the `Skill Gap 統計` tab).
 
-> **Tip:** Whenever you edit `apps-script/code.gs`, redeploy as a **New version** so endpoints like `action=list&includeDetails=1` and `action: "markApplied"` are live.
+> **Tip:** Whenever you edit `apps-script/code.gs`, redeploy as a **New version** to update the live `/exec` endpoint.
 
 ### Scoring Model & Tier Rules
 

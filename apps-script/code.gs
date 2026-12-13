@@ -2,17 +2,17 @@ const SHEET_NAME = "Applications";
 const SECRET_TOKEN =
   PropertiesService.getScriptProperties().getProperty("SECRET_TOKEN");
 
-// Column mapping (1-indexed, matching your Applications tab: A=1, B=2, C=3 ... AH=34)
+// Column mapping (1-indexed, matching your Applications tab: A=1, B=2, C=3 ... AI=35)
 const COLS = {
   tier: 1, // A (formula - do not overwrite)
   totalScore: 2, // B (formula - do not overwrite)
   status: 3, // C: 目前狀態
-  region: 4, // D: 地區
-  company: 5, // E: 公司
-  role: 6, // F: 職稱
-  location: 7, // G: 地點
-  workMode: 8, // H: 工作型態
-  visa: 9, // I: 簽證/搬遷
+  source: 4, // D: 管道/內推
+  link: 5, // E: Link
+  company: 6, // F: 公司
+  role: 7, // G: 職稱
+  location: 8, // H: 地點
+  workMode: 9, // I: 工作型態
   comp: 10, // J: 薪資/總包
   techStack: 11, // K: 技術
   mustHaveMatch: 12, // L: 基本條件匹配
@@ -26,8 +26,8 @@ const COLS = {
   qolMod: 20, // T: QoL加減分 (-2~+2)
   jdSummary: 21, // U: JD (存檔/摘要)
   notes: 22, // V: 評語
-  link: 23, // W: Link
-  source: 24, // X: 管道/內推
+  region: 23, // W: 地區
+  visa: 24, // X: 簽證/搬遷
   cvVersion: 25, // Y: 履歷版本
   appliedDate: 26, // Z: 履歷寄送時間
   oaDate: 27, // AA: OA/測驗
@@ -38,8 +38,9 @@ const COLS = {
   outcome: 32, // AF: 結束原因
   lastSynced: 33, // AG: 最後同步時間
   coverLetter: 34, // AH: Cover Letter (optional)
+  postingFreshness: 35, // AI: 更新/活躍度 (optional reference)
 };
-const MAX_TRACKED_COLS = COLS.coverLetter;
+const MAX_TRACKED_COLS = COLS.postingFreshness;
 
 function normalizeUrl(url) {
   if (!url) return "";
@@ -65,6 +66,46 @@ function jsonResponse(obj) {
   );
 }
 
+function resolveTargetSheet(ss, requestedName, createIfMissing) {
+  const targetName = String(requestedName || "").trim() || SHEET_NAME;
+  let sheet = ss.getSheetByName(targetName);
+  if (sheet || !createIfMissing || targetName === SHEET_NAME) {
+    return { sheet, sheetName: targetName };
+  }
+  const template = ss.getSheetByName(SHEET_NAME);
+  if (template) {
+    sheet = template.copyTo(ss).setName(targetName);
+    const lastRow = sheet.getLastRow();
+    if (lastRow >= 4) {
+      sheet.getRange(4, 1, lastRow - 3, sheet.getMaxColumns()).clearContent();
+    }
+    const maxInitRow = Math.min(sheet.getMaxRows(), 102);
+    for (let r = 4; r <= maxInitRow; r++) {
+      ensureRowFormulas(sheet, r);
+    }
+    SpreadsheetApp.flush();
+  } else {
+    sheet = ss.insertSheet(targetName);
+  }
+  return { sheet, sheetName: targetName };
+}
+
+function getActiveOrDefaultSheet(ss) {
+  const active = ss.getActiveSheet();
+  if (
+    active &&
+    active.getName() !== "Skill Gap 統計" &&
+    active.getName() !== "Rubric & Benchmarks"
+  ) {
+    const companyHeader = String(active.getRange(3, COLS.company).getValue() || "").trim();
+    const linkHeader = String(active.getRange(3, COLS.link).getValue() || "").trim();
+    if (active.getName() === SHEET_NAME || (companyHeader && linkHeader)) {
+      return active;
+    }
+  }
+  return ss.getSheetByName(SHEET_NAME);
+}
+
 // READ: Lookup existing row by URL (or company + role), or list all rows when action=list
 function doGet(e) {
   try {
@@ -72,17 +113,28 @@ function doGet(e) {
       return jsonResponse({ ok: false, error: "Unauthorized" });
     }
 
-    const sheet =
-      SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const action = (e.parameter.action || "").trim();
+    const { sheet, sheetName } = resolveTargetSheet(
+      ss,
+      e.parameter.sheetName,
+      false,
+    );
     if (!sheet) {
+      if (sheetName !== SHEET_NAME) {
+        return jsonResponse(
+          action === "list"
+            ? { ok: true, jobs: [], sheetName }
+            : { ok: true, found: false, sheetName },
+        );
+      }
       return jsonResponse({
         ok: false,
-        error: `找不到工作表 "${SHEET_NAME}"`,
+        error: `找不到工作表 "${sheetName}"`,
       });
     }
 
     const lastRow = sheet.getLastRow();
-    const action = (e.parameter.action || "").trim();
 
     if (action === "list") {
       if (lastRow < 4) return jsonResponse({ ok: true, jobs: [] });
@@ -129,6 +181,7 @@ function doGet(e) {
           entry.cvVersion = String(row[COLS.cvVersion - 1] || "").trim();
           entry.lastSynced = row[COLS.lastSynced - 1] || "";
           entry.coverLetter = String(row[COLS.coverLetter - 1] || "").trim();
+          entry.postingFreshness = String(row[COLS.postingFreshness - 1] || "").trim();
         }
         jobs.push(entry);
       }
@@ -267,14 +320,14 @@ function sortApplicationsSheet(sheet, trackedRow) {
 
 function sortApplicationsMenu() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(SHEET_NAME);
+  const sheet = getActiveOrDefaultSheet(ss);
   if (!sheet) {
     SpreadsheetApp.getUi().alert(`找不到工作表 "${SHEET_NAME}"`);
     return;
   }
   sortApplicationsSheet(sheet);
   ss.toast(
-    "✅ 已依 Tier (S → A → B → C) 與總分由高到低完成排序（Closed / Rejected / Ghosted 已移至最底）！",
+    `✅ 已將「${sheet.getName()}」依 Tier (S → A → B → C) 與總分由高到低完成排序（Closed / Rejected / Ghosted 已移至最底）！`,
     "Job Tracker",
   );
 }
@@ -324,6 +377,20 @@ function ensureCoverLetterColumn(sheet) {
   }
 }
 
+function ensurePostingFreshnessColumn(sheet) {
+  ensureCoverLetterColumn(sheet);
+  if (sheet.getMaxColumns() < COLS.postingFreshness) {
+    sheet.insertColumnsAfter(
+      sheet.getMaxColumns(),
+      COLS.postingFreshness - sheet.getMaxColumns(),
+    );
+  }
+  const headerCell = sheet.getRange(3, COLS.postingFreshness);
+  if (!String(headerCell.getValue() || "").trim()) {
+    headerCell.setValue("更新/活躍度");
+  }
+}
+
 function buildRowLookupMaps(sheet) {
   const lastRow = sheet.getLastRow();
   const byUrl = {};
@@ -360,10 +427,19 @@ function handleBatchUpsert(sheet, records) {
     return { ok: true, inserted: 0, updated: 0, errors: [] };
   }
 
+  const hasPostingFreshnessPayload = records.some(
+    (r) =>
+      r &&
+      r.postingFreshness !== undefined &&
+      r.postingFreshness !== null &&
+      String(r.postingFreshness).trim() !== "",
+  );
   const hasCoverLetterPayload = records.some(
     (r) => r && r.coverLetter !== undefined && r.coverLetter !== null,
   );
-  if (hasCoverLetterPayload) {
+  if (hasPostingFreshnessPayload) {
+    ensurePostingFreshnessColumn(sheet);
+  } else if (hasCoverLetterPayload) {
     ensureCoverLetterColumn(sheet);
   }
 
@@ -423,7 +499,7 @@ function handleBatchUpsert(sheet, records) {
       ? sheet.getRange(targetRow, 1, 1, sheetColCount).getValues()[0]
       : new Array(sheetColCount).fill("");
 
-    const mergedRow = existingRowValues.slice(2, sheetColCount); // Columns C (3) to AG (33) or AH (34)
+    const mergedRow = existingRowValues.slice(2, sheetColCount); // Columns C (3) to AI (35)
     const pendingCells = [];
 
     for (const [key, colIdx] of Object.entries(COLS)) {
@@ -689,12 +765,15 @@ function doPost(e) {
       return jsonResponse({ ok: false, error: "Unauthorized" });
     }
 
-    const sheet =
-      SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+    const { sheet, sheetName } = resolveTargetSheet(
+      SpreadsheetApp.getActiveSpreadsheet(),
+      payload.sheetName,
+      true,
+    );
     if (!sheet) {
       return jsonResponse({
         ok: false,
-        error: `找不到工作表 "${SHEET_NAME}"`,
+        error: `找不到工作表 "${sheetName}"`,
       });
     }
 
@@ -713,7 +792,7 @@ function doPost(e) {
     const record = payload.record || {};
     let targetRow = Number(record.rowIndex) || 0;
 
-    // Find first empty row (checking Company column E) from row 4 onward
+    // Find first empty row (checking Company column F) from row 4 onward
     if (!targetRow) {
       const scanEnd = Math.max(sheet.getLastRow(), 4);
       const companies = sheet
@@ -732,7 +811,13 @@ function doPost(e) {
       sheet.insertRowsAfter(sheet.getMaxRows(), targetRow - sheet.getMaxRows());
     }
 
-    if (record.coverLetter !== undefined && record.coverLetter !== null) {
+    if (
+      record.postingFreshness !== undefined &&
+      record.postingFreshness !== null &&
+      String(record.postingFreshness).trim() !== ""
+    ) {
+      ensurePostingFreshnessColumn(sheet);
+    } else if (record.coverLetter !== undefined && record.coverLetter !== null) {
       ensureCoverLetterColumn(sheet);
     }
 
@@ -843,7 +928,7 @@ function setupSkillGapSchema() {
 
 function updateScoringFormulas() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(SHEET_NAME);
+  const sheet = getActiveOrDefaultSheet(ss);
 
   const tierFormulas = [];
   const scoreFormulas = [];
@@ -855,7 +940,7 @@ function updateScoringFormulas() {
     ]);
 
     // Column A: Tier (含 Hard Veto 與 Cap)
-    // 若想把海外未確認簽證也鎖定在 Tier B，可在第二層 OR 加入 I${i}="Need verification"
+    // 若想把海外未確認簽證也鎖定在 Tier B，可在第二層 OR 加入 X${i}="Need verification"
     tierFormulas.push([
       `=IF(B${i}="", "", IF(OR(P${i}<=1, Q${i}<=1, B${i}<16), "Tier C", IF(OR(P${i}=2, Q${i}=2), "Tier B", IF(B${i}>=27, "Tier S", IF(B${i}>=22, "Tier A", "Tier B")))))`,
     ]);
@@ -870,39 +955,10 @@ function updateScoringFormulas() {
 // 方案 A：BYO-LLM 批次重算 (自訂選單 + 彈窗)
 // ==========================================
 
-function updateStatusValidation() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(SHEET_NAME);
-  if (!sheet) {
-    SpreadsheetApp.getUi().alert(`找不到工作表 "${SHEET_NAME}"`);
-    return;
-  }
-  const statuses = [
-    "Wishlist",
-    "Applied",
-    "OA/Take-home",
-    "1st Round",
-    "2nd Round",
-    "Final Round",
-    "Offer",
-    "Rejected",
-    "Ghosted",
-    "Closed",
-  ];
-  const rule = SpreadsheetApp.newDataValidation()
-    .requireValueInList(statuses, true)
-    .setAllowInvalid(false)
-    .build();
-  const maxRow = Math.max(sheet.getMaxRows(), 102);
-  sheet.getRange(4, COLS.status, maxRow - 3, 1).setDataValidation(rule);
-  ss.toast("✅ 已更新狀態欄位下拉選單（已加入 Closed）！", "Job Tracker");
-}
-
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu("Job Tracker")
     .addItem("🔃 立即依 Tier / 總分排序", "sortApplicationsMenu")
-    .addItem("🏷️ 更新狀態下拉選單 (加入 Closed)", "updateStatusValidation")
     .addSeparator()
     .addItem("📤 匯出批次重算 Prompt", "showBatchExportDialog")
     .addItem("📥 貼回批次重算 JSON", "showBatchImportDialog")
@@ -915,7 +971,8 @@ function buildBatchRescorePrompt() {
   const lastRow = sheet.getLastRow();
   if (lastRow < 4) return "";
 
-  const data = sheet.getRange(4, 1, lastRow - 3, 22).getValues();
+  const colCount = Math.min(sheet.getMaxColumns(), MAX_TRACKED_COLS);
+  const data = sheet.getRange(4, 1, lastRow - 3, colCount).getValues();
   const jobs = [];
 
   for (let i = 0; i < data.length; i++) {

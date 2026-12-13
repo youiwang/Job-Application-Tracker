@@ -752,6 +752,44 @@ class TestTailoringToolsWithMockedGasClient(unittest.IsolatedAsyncioTestCase):
         single_record = captured_payloads[1]["record"]
         self.assertEqual(single_record, {"rowIndex": 4, "cvVersion": "v2", "coverLetter": "Saved AH text"})
 
+    async def test_gas_client_sheet_name_forwarding(self) -> None:
+        captured_requests: list[tuple[str, dict[str, Any]]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                captured_requests.append(("GET", dict(request.url.params)))
+                return httpx.Response(200, json={"ok": True, "jobs": [], "found": False})
+            captured_requests.append(("POST", json.loads(request.content.decode("utf-8"))))
+            return httpx.Response(200, json={"ok": True, "inserted": 1, "updated": 0, "errors": []})
+
+        real_async_client = httpx.AsyncClient
+
+        def mock_async_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return real_async_client(*args, **kwargs)
+
+        client = AppsScriptClient(
+            config_loader.TrackerConfig(
+                apps_script_url="https://script.google.com/macros/s/fake/exec",
+                secret_token="test-token",
+            )
+        )
+
+        with patch.object(httpx, "AsyncClient", side_effect=mock_async_client):
+            await client.list_jobs(include_details=True)
+            await client.list_jobs(include_details=True, sheet_name="Overseas")
+            await client.lookup_job(url="https://example.com/1", sheet_name="Overseas")
+            await client.save_job({"company": "Co", "role": "DE"}, sheet_name="Overseas")
+            await client.batch_upsert_jobs([{"company": "Co", "role": "DE"}], sheet_name="Overseas")
+            await client.batch_update_status([{"link": "https://example.com/1", "status": "Applied"}], sheet_name="Overseas")
+
+        self.assertNotIn("sheetName", captured_requests[0][1])
+        self.assertEqual(captured_requests[1][1].get("sheetName"), "Overseas")
+        self.assertEqual(captured_requests[2][1].get("sheetName"), "Overseas")
+        self.assertEqual(captured_requests[3][1].get("sheetName"), "Overseas")
+        self.assertEqual(captured_requests[4][1].get("sheetName"), "Overseas")
+        self.assertEqual(captured_requests[5][1].get("sheetName"), "Overseas")
+
 
 if __name__ == "__main__":
     unittest.main()
