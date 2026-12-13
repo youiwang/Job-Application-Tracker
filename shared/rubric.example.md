@@ -30,9 +30,9 @@ Score `scoreComp`, `scoreTech`, `scoreLoc`, `scoreCult` as integers `1–5`, and
   - `2`: Legacy/ops-heavy or narrow specialized data scope
   - `1`: Wrong career track (PM/Marketing/Sales), pure legacy maintenance, OR disguised non-eng roles (IT support, ISO/compliance paperwork, no-code/low-code "AI" with no real coding stack) (**Hard Veto -> Tier C**)
 - **scoreLoc (純物理通勤與簽證, 1x weight)**: Pure physical commute from `<YOUR_COMMUTE_ANCHOR>` (e.g. your home district/city) or visa feasibility ONLY (do NOT factor WFH/Hybrid here):
-  - `5`: Within 20 min commute (or local/easy visa)
-  - `3`: 20–35 min commute or visa uncertainty
-  - `1`: > 35 min commute or hard/no visa
+  - `5`: <= 6 km (<= 20 min commute) or local/easy visa
+  - `3`: 6–9 km (20–30 min commute) or visa uncertainty
+  - `1`: > 9 km OR > 30 min peak commute or hard/no visa
 - **scoreCult (純工程文化與團隊體質, 1x weight)**: Engineering culture, code review, tech debt, cross-team friction, growth & industry outlook ONLY (do NOT factor PTO/WFH/office hardware here):
   - `5`: Strong modern engineering culture & growth
   - `3`: Standard / neutral

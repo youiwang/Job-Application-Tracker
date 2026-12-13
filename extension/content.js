@@ -2334,7 +2334,55 @@ async function syncWithSheet({ forceRefresh = false } = {}) {
   return res;
 }
 
+function ensureJtsDrawerStyles() {
+  if (document.getElementById("jts-drawer-styles")) return;
+  const style = document.createElement("style");
+  style.id = "jts-drawer-styles";
+  style.textContent = `
+    #jts-drawer, #jts-batch-drawer {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", sans-serif !important;
+      font-size: 13px !important;
+      line-height: 1.45 !important;
+      color: #1e293b !important;
+      text-align: left !important;
+    }
+    #jts-drawer *, #jts-batch-drawer * {
+      box-sizing: border-box !important;
+    }
+    #jts-drawer label {
+      display: block !important;
+      font-size: 12px !important;
+      font-weight: 600 !important;
+      color: #334155 !important;
+      margin-bottom: 3px !important;
+    }
+    #jts-drawer input:not([type="checkbox"]):not([type="radio"]),
+    #jts-drawer select,
+    #jts-drawer textarea,
+    #jts-batch-drawer select,
+    #jts-batch-drawer textarea {
+      border: 1px solid #cbd5e1 !important;
+      border-radius: 5px !important;
+      background-color: #ffffff !important;
+      color: #0f172a !important;
+      font-family: inherit !important;
+      font-size: 13px !important;
+      line-height: 1.4 !important;
+      appearance: auto !important;
+    }
+    #jts-drawer input:not([type="checkbox"]):not([type="radio"]):focus,
+    #jts-drawer select:focus,
+    #jts-drawer textarea:focus {
+      outline: none !important;
+      border-color: #1E3A8A !important;
+      box-shadow: 0 0 0 2px rgba(30, 58, 138, 0.15) !important;
+    }
+  `;
+  (document.head || document.documentElement).appendChild(style);
+}
+
 async function openDrawer(options = {}) {
+  ensureJtsDrawerStyles();
   let drawer = document.getElementById("jts-drawer");
   if (!drawer) {
     drawer = document.createElement("div");
@@ -2347,7 +2395,7 @@ async function openDrawer(options = {}) {
       height: "100vh",
       background: "#fff",
       boxShadow: "-4px 0 20px rgba(0,0,0,0.2)",
-      zIndex: "100000",
+      zIndex: "2147483640",
       padding: "18px",
       boxSizing: "border-box",
       overflowY: "auto",
@@ -3530,6 +3578,7 @@ function initDefaultSelection() {
 }
 
 async function openJobStoreBatchDrawer() {
+  ensureJtsDrawerStyles();
   let drawer = document.getElementById("jts-batch-drawer");
   if (!drawer) {
     drawer = document.createElement("div");
@@ -6618,6 +6667,50 @@ function getYouratorTextareaMaxChars(textareaEl) {
   return Number.isFinite(maxLen) && maxLen > 0 && maxLen < 100000 ? maxLen : 0;
 }
 
+function findYouratorHelperBarAnchor(textareaEl) {
+  if (!textareaEl) return null;
+  let anchor = textareaEl;
+  let depth = 0;
+  while (
+    anchor.parentElement &&
+    anchor.parentElement !== document.body &&
+    anchor.parentElement !== document.documentElement &&
+    depth < 5
+  ) {
+    const parent = anchor.parentElement;
+    const parentCleanText = getCleanTextWithoutJts(parent);
+    if (
+      parentCleanText.includes("自我推薦信") ||
+      /AI\s*幫忙寫/.test(parentCleanText) ||
+      parentCleanText.includes("想知道如何撰寫自我推薦信") ||
+      parentCleanText.includes("求職偏好")
+    ) {
+      break;
+    }
+    const pStyle = window.getComputedStyle(parent);
+    const isHorizontalFlexOrGrid =
+      ((pStyle.display === "flex" || pStyle.display === "inline-flex") &&
+        !String(pStyle.flexDirection || "").startsWith("column")) ||
+      pStyle.display === "grid" ||
+      pStyle.display === "inline-grid";
+    const hasBoxDecoration =
+      (parseFloat(pStyle.borderTopWidth || "0") > 0 &&
+        pStyle.borderTopStyle !== "none") ||
+      (parseFloat(pStyle.borderRadius || "0") > 0 &&
+        pStyle.backgroundColor &&
+        pStyle.backgroundColor !== "rgba(0, 0, 0, 0)" &&
+        pStyle.backgroundColor !== "transparent");
+
+    if (isHorizontalFlexOrGrid || hasBoxDecoration) {
+      anchor = parent;
+      depth++;
+      continue;
+    }
+    break;
+  }
+  return anchor;
+}
+
 function renderYouratorApplyHelper() {
   if (!isYouratorCheckResumePage()) return;
 
@@ -6628,11 +6721,15 @@ function renderYouratorApplyHelper() {
   }
   if (!textareaEl) return;
 
+  const barAnchor = findYouratorHelperBarAnchor(textareaEl) || textareaEl;
+
   let bar = document.getElementById("jts-apply-helper-bar");
   if (!bar) {
     bar = document.createElement("div");
     bar.id = "jts-apply-helper-bar";
     Object.assign(bar.style, {
+      display: "block",
+      flexShrink: "0",
       width: "100%",
       boxSizing: "border-box",
       margin: "0 0 8px 0",
@@ -6645,7 +6742,9 @@ function renderYouratorApplyHelper() {
       lineHeight: "1.45",
       fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
     });
-    textareaEl.insertAdjacentElement("beforebegin", bar);
+    barAnchor.insertAdjacentElement("beforebegin", bar);
+  } else if (bar.nextElementSibling !== barAnchor) {
+    barAnchor.insertAdjacentElement("beforebegin", bar);
   }
 
   const record = getCachedRecordForYouratorApply();

@@ -962,6 +962,12 @@ function onOpen() {
     .addSeparator()
     .addItem("📤 匯出批次重算 Prompt", "showBatchExportDialog")
     .addItem("📥 貼回批次重算 JSON", "showBatchImportDialog")
+    .addSeparator()
+    .addItem(
+      "✍️ 匯出批次 Cover Letter Prompt (缺漏 Tier B+)",
+      "showBatchCoverLetterExportDialog",
+    )
+    .addItem("📥 貼回批次 Cover Letter JSON", "showBatchCoverLetterImportDialog")
     .addToUi();
 }
 
@@ -1020,7 +1026,7 @@ Updated Rubric (Score 1-5 each; Comp & Tech are weighted 2x in final score, and 
   Modern data/AI/RAG/cloud/Airflow/API ownership=5, standard prod ETL/BI=3, legacy/ops-heavy=2, wrong career track (PM/Marketing/Sales), pure legacy maintenance, OR disguised non-eng roles (e.g., IT support, ISO/compliance paperwork, no-code/low-code "AI" with no real coding stack)=1 (Hard Veto).
 - scoreLoc (純物理通勤與簽證):
   Pure physical commute from ${commuteAnchor} or visa feasibility ONLY (do NOT factor WFH/Hybrid here):
-  Within 20 min commute (or local/easy visa)=5, 20-35 min=3, >35 min or hard visa=1.
+  <=6 km (<=20 min scooter ride, e.g. Songshan/Xinyi/Daan/Zhongshan/Zhongzheng/Datong/Neihu Xihu-Gangqian) or local/easy visa=5, 6-9 km (20-30 min commute, e.g. Nangang/Shilin/Sanchong/Yonghe) or visa uncertainty=3, >9 km OR >30 min peak commute (e.g. Banqiao/Xizhi/Xindian/Zhonghe industrial park/Xinzhuang/Taoyuan/Hsinchu) or hard/no visa=1.
 - scoreCult (純工程文化與團隊體質):
   Engineering culture, code review, tech debt, cross-team friction, growth & industry outlook ONLY (do NOT factor PTO/WFH/office hardware here):
   Strong modern eng culture & growth=5, standard/neutral=3, toxic/heavy bureaucracy/red flags=1.
@@ -1175,4 +1181,238 @@ function applyBatchRescore(rawText) {
   SpreadsheetApp.flush();
   sortApplicationsSheet(sheet);
   return `✅ 成功更新 ${updatedCount} 筆職缺分數，總分、Tier 與排序已自動更新！`;
+}
+
+// ==========================================
+// 方案 B：BYO-LLM 批次生成 Cover Letter (自訂選單 + 彈窗)
+// ==========================================
+
+function buildBatchCoverLetterPrompt() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = getActiveOrDefaultSheet(ss);
+  if (!sheet) return { prompt: "", count: 0, sheetName: SHEET_NAME };
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 4) return { prompt: "", count: 0, sheetName: sheet.getName() };
+
+  const colCount = Math.min(sheet.getMaxColumns(), MAX_TRACKED_COLS);
+  const data = sheet.getRange(4, 1, lastRow - 3, colCount).getValues();
+  const allowedTiers = { "Tier S": true, "Tier A": true, "Tier B": true };
+  const jobs = [];
+
+  for (let i = 0; i < data.length; i++) {
+    const row = data[i];
+    const company = String(row[COLS.company - 1] || "").trim();
+    if (!company) continue;
+
+    const status = String(row[COLS.status - 1] || "").trim().toLowerCase();
+    if (status && status !== "wishlist") continue;
+
+    const tier = String(row[COLS.tier - 1] || "").trim();
+    if (!allowedTiers[tier]) continue;
+
+    const existingCl =
+      COLS.coverLetter <= colCount
+        ? String(row[COLS.coverLetter - 1] || "").trim()
+        : "";
+    if (existingCl) continue;
+
+    jobs.push({
+      rowIndex: i + 4,
+      tier: tier,
+      company: company,
+      role: String(row[COLS.role - 1] || "").trim(),
+      cvVersion: String(row[COLS.cvVersion - 1] || "").trim(),
+      techStack: String(row[COLS.techStack - 1] || "").trim(),
+      jdSummary: String(row[COLS.jdSummary - 1] || "")
+        .trim()
+        .slice(0, 300),
+      mustHaveMatch: String(row[COLS.mustHaveMatch - 1] || "")
+        .trim()
+        .slice(0, 260),
+      cvAction: String(row[COLS.cvAction - 1] || "")
+        .trim()
+        .slice(0, 260),
+    });
+  }
+
+  if (jobs.length === 0) {
+    return { prompt: "", count: 0, sheetName: sheet.getName() };
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  const candidateBio = (
+    props.getProperty("CANDIDATE_CL_PROFILE") ||
+    props.getProperty("CANDIDATE_SUMMARY") ||
+    "6.5+ yrs Data Engineering, Analytics & Applied AI (Python, SQL, Airflow 30K+/day ETL migration, 5-dimension Data Quality Gate governing 100M+ MariaDB & Elasticsearch records with 100% sync integrity, FastAPI + Docker behind Nginx HTTPS, production LLM triage cutting latency 46% across 120-run benchmark and lifting cross-model audit pass rate 51.9%->100%, Databricks Medallion + hybrid vector search RAG +39pp Recall@5 & 1.00 citation accuracy, non-invasive Manifest V3 Chrome Extension, M.S. Risk Management & Insurance, B.S. Statistics, fluent English)."
+  ).trim();
+
+  const prompt = `You are drafting tailored, de-AI cover letters for ${jobs.length} Wishlist Tier S/A/B job postings in "${sheet.getName()}".
+
+Candidate Verified Facts (NEVER fabricate metrics or skills outside this summary):
+${candidateBio}
+
+Strict De-AI & Formatting Rules:
+1. Plain text ONLY: ZERO Markdown (no backticks, no **bold**, no ##), ZERO 4-byte emojis, ZERO unexplained internal codenames.
+2. Ban clichés: No 「深感榮幸 / 為貴司賦能 / 賦能 / 高度熱忱 / 至關重要 / 深入探討 / 不僅僅是...更是... / 致力於 / 期許能成為貴公司的一員」 or "thrilled to apply / passionate self-starter / leverage synergies / fast-paced environment".
+3. Pick ONLY the 2 most relevant achievements that address each role's core pain points. Keep sentences short and natural.
+4. Personalize with short company name (strip 股份有限公司/有限公司/台灣分公司) and clean role title (strip job codes/brackets like 【...】 or _F600).
+5. Mention English fluency or insurance/statistics degree ONLY when directly relevant to the JD (never tack parenthetical test scores onto unrelated sentences).
+6. Match JD language: ~180–260 Traditional Chinese characters for ZH roles (104-ready), or ~110–160 words for English roles.
+7. For \`cvVersion\`, preserve existing value if non-empty, otherwise pick strictly one of: "汪予光_Applied AI / FDE" or "汪予光_Senior Data Engineer".
+
+Output ONLY a single valid \`\`\`json code block containing a JSON array with exact keys:
+[
+  { "rowIndex": 23, "cvVersion": "汪予光_Applied AI / FDE", "coverLetter": "您好，\\n\\n..." }
+]
+
+Jobs Missing Cover Letter (${jobs.length} rows):
+${JSON.stringify(jobs, null, 2)}`;
+
+  return { prompt: prompt, count: jobs.length, sheetName: sheet.getName() };
+}
+
+function showBatchCoverLetterExportDialog() {
+  const { prompt, count, sheetName } = buildBatchCoverLetterPrompt();
+  if (!prompt || count === 0) {
+    SpreadsheetApp.getUi().alert(
+      `「${sheetName}」目前所有 Tier S / A / B 的 Wishlist 職缺都已經有 Cover Letter 了！`,
+    );
+    return;
+  }
+
+  const html = HtmlService.createHtmlOutput(
+    `<!DOCTYPE html>
+    <html>
+      <body style="font-family:sans-serif;padding:10px;margin:0;">
+        <p style="margin:0 0 8px;font-size:13px;color:#334155;">已擷取「${sheetName}」中 <b>${count} 筆</b>缺少 Cover Letter 的 Tier S/A/B Wishlist 職缺，複製貼到 ChatGPT / Gemini Web 即可免 MCP Token 批次生成：</p>
+        <button id="copyBtn" style="width:100%;padding:9px;margin-bottom:8px;background:#1E3A8A;color:#fff;border:none;border-radius:6px;font-weight:600;cursor:pointer;">
+          📋 複製批次 Cover Letter Prompt (${count} 筆)
+        </button>
+        <textarea id="promptArea" style="width:100%;height:320px;box-sizing:border-box;font-family:monospace;font-size:11px;padding:6px;"></textarea>
+        <script>
+          const text = ${JSON.stringify(prompt)};
+          document.getElementById("promptArea").value = text;
+          document.getElementById("copyBtn").onclick = async () => {
+            await navigator.clipboard.writeText(text);
+            const btn = document.getElementById("copyBtn");
+            btn.textContent = "✅ 已複製！請貼到 ChatGPT / Gemini Web";
+            btn.style.background = "#059669";
+          };
+        </script>
+      </body>
+    </html>`,
+  )
+    .setWidth(560)
+    .setHeight(430);
+
+  SpreadsheetApp.getUi().showModalDialog(
+    html,
+    `✍️ 匯出批次 Cover Letter Prompt (${count} 筆)`,
+  );
+}
+
+function showBatchCoverLetterImportDialog() {
+  const html = HtmlService.createHtmlOutput(
+    `<!DOCTYPE html>
+    <html>
+      <body style="font-family:sans-serif;padding:10px;margin:0;">
+        <p style="margin:0 0 8px;font-size:13px;color:#334155;">貼上 LLM 回傳的 JSON 陣列（可直接貼整段回覆，只會寫入 AH 欄 Cover Letter 與空白的 Y 欄履歷版本）：</p>
+        <textarea id="jsonArea" placeholder='[ { "rowIndex": 23, "cvVersion": "汪予光_Applied AI / FDE", "coverLetter": "..." } ]' style="width:100%;height:300px;box-sizing:border-box;font-family:monospace;font-size:11px;padding:6px;"></textarea>
+        <button id="applyBtn" style="width:100%;padding:9px;margin-top:8px;background:#059669;color:#fff;border:none;border-radius:6px;font-weight:600;cursor:pointer;">
+          ⚡ 批次寫回 Cover Letter
+        </button>
+        <div id="status" style="margin-top:8px;font-size:12px;color:#334155;"></div>
+        <script>
+          document.getElementById("applyBtn").onclick = () => {
+            const btn = document.getElementById("applyBtn");
+            const status = document.getElementById("status");
+            const raw = document.getElementById("jsonArea").value;
+            btn.disabled = true;
+            btn.textContent = "⏳ 寫入中...";
+            status.textContent = "";
+
+            google.script.run
+              .withSuccessHandler((msg) => {
+                btn.disabled = false;
+                btn.textContent = "⚡ 批次寫回 Cover Letter";
+                status.style.color = "#059669";
+                status.textContent = msg;
+              })
+              .withFailureHandler((err) => {
+                btn.disabled = false;
+                btn.textContent = "⚡ 批次寫回 Cover Letter";
+                status.style.color = "#dc2626";
+                status.textContent = "錯誤：" + err.message;
+              })
+              .applyBatchCoverLetter(raw);
+          };
+        </script>
+      </body>
+    </html>`,
+  )
+    .setWidth(560)
+    .setHeight(430);
+
+  SpreadsheetApp.getUi().showModalDialog(html, "📥 貼回批次 Cover Letter JSON");
+}
+
+function applyBatchCoverLetter(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) throw new Error("請先貼上 JSON 內容。");
+
+  const fenced = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+  let candidate =
+    fenced.length > 0 ? fenced[fenced.length - 1][1].trim() : trimmed;
+
+  if (!candidate.startsWith("[")) {
+    const start = candidate.indexOf("[");
+    const end = candidate.lastIndexOf("]");
+    if (start !== -1 && end !== -1 && end > start) {
+      candidate = candidate.slice(start, end + 1);
+    }
+  }
+
+  let items;
+  try {
+    items = JSON.parse(candidate);
+  } catch (err) {
+    throw new Error("JSON 解析失敗：" + err.message);
+  }
+
+  if (!Array.isArray(items)) {
+    throw new Error("格式錯誤：回傳內容必須是 JSON 陣列 ([ ... ])。");
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = getActiveOrDefaultSheet(ss);
+  if (!sheet) throw new Error(`找不到工作表 "${SHEET_NAME}"`);
+
+  ensureCoverLetterColumn(sheet);
+  const nowStr = new Date().toLocaleString("zh-TW", { hour12: false });
+  let updatedCount = 0;
+
+  items.forEach((item) => {
+    const rowIdx = Number(item.rowIndex);
+    const cl = String(item.coverLetter || "").trim();
+    if (!rowIdx || rowIdx < 4 || !cl) return;
+
+    sheet.getRange(rowIdx, COLS.coverLetter).setValue(cl);
+
+    const cvVer = String(item.cvVersion || "").trim();
+    if (cvVer) {
+      const curCv = String(
+        sheet.getRange(rowIdx, COLS.cvVersion).getValue() || "",
+      ).trim();
+      if (!curCv) {
+        sheet.getRange(rowIdx, COLS.cvVersion).setValue(cvVer);
+      }
+    }
+
+    sheet.getRange(rowIdx, COLS.lastSynced).setValue(nowStr);
+    updatedCount++;
+  });
+
+  SpreadsheetApp.flush();
+  return `✅ 成功將 ${updatedCount} 筆 Cover Letter 寫入「${sheet.getName()}」AH 欄！`;
 }
