@@ -22,7 +22,7 @@ flowchart LR
     end
 
     subgraph MCP["Python MCP Server (stdio, asyncio)"]
-        TOOLS["25 Tools · 5 Resources · 7 Prompts"]
+        TOOLS["28 Tools · 5 Resources · 8 Prompts"]
         SCRAPE["Hybrid Fetcher (httpx → Async Playwright Persistent Context)"]
         INTEL["104 Competitor Solver · Recruiter Activity · Company Research"]
         DOCS["Single Source of Truth (shared/)"]
@@ -30,7 +30,7 @@ flowchart LR
 
     subgraph Store["Persistence Layer"]
         GAS["Google Apps Script Web App"]
-        SHEET["Google Sheets (34-Col Auto-Sorted Tracker)"]
+        SHEET["Google Sheets (36-Col Auto-Sorted Tracker)"]
     end
 
     AI <-->|MCP JSON-RPC| TOOLS
@@ -51,9 +51,9 @@ flowchart LR
 | :--- | :--- |
 | **1. Discover** | Multi-source async search across 6 boards (`find_jobs`) with reusable presets, title/company exclusion filters, `updated_within_days` freshness windows (104 `isnew`), **104 recruiter-activity ranking**, and automatic deduplication against already-tracked Sheet rows. |
 | **2. Fit Check & Tier** | Scores jobs against a weighted 32-point rubric (`comp × 2 + tech × 2 + commute + culture + QoL` with Hard Veto/Cap rules) into `Tier S / A / B / C` — via zero-copy-paste MCP batching, Chrome Extension (`Manual` / `MCP` / `Gemini API`), or 104 `JobStore` batch sync. |
-| **3. Research & Tailor** | Runs automated **company research** (104 company profile + official website crawler + suggested web search queries) and 104 **competitor intelligence**, then drafts grounded resume edits and concise de-AI cover letters from a verified `evidence_bank.md` and `cover_letter_voice.md`. |
+| **3. Research & Tailor** | Runs automated **company research** (104 company profile/welfare + official website crawler) and **employee-perspective company health checks** (labor violations, employee reviews/turnover, real hours/comp vs welfare table, financial fundamentals → Sheet Col `AJ` with same-company sync & score calibration), plus 104 **competitor intelligence**, grounded resume edits, and de-AI cover letters from `evidence_bank.md` and `cover_letter_voice.md`. |
 | **4. Apply (HITL / Dual-Mode)** | Choose between **Chrome Extension HITL** (amber `📄 Sheet 指定履歷` badge + `✨ 填入客製自薦信`), **Playwright Mode A (`prefill`)** (visible Chrome auto-selects resume & fills cover letter, stops before submit), or **Playwright Mode B (`auto_submit`)** (2-step preview + strict safety valves + auto-submit). |
-| **5. Log & Maintain** | Passively snapshots `cvVersion`, `appliedDate`, and final `coverLetter` on manual submit (104 & Yourator native apply), confirms submission within 10s (with a 1-click fallback toast), detects closed 104/Yourator roles, and auto-sorts active rows while sinking `Closed / Rejected / Ghosted` rows. |
+| **5. Log & Maintain** | Passively snapshots `cvVersion`, `appliedDate`, and final `coverLetter` on manual submit (104 & Yourator native apply), confirms submission within 10s (with a 1-click fallback toast), detects closed 104/Yourator roles, and auto-sorts active rows while sinking `Declined / Closed / Rejected / Ghosted` rows. |
 
 ---
 
@@ -72,7 +72,7 @@ flowchart LR
   - Supports SPA navigation and modern hashed-class DOMs (including LinkedIn's 2026 `/jobs/search-results/` split-pane SDUI layout), Vue/React-safe textarea value injection, and `declarativeNetRequest` header rules for 104 AJAX.
 - **Single Source of Truth & Automated Verification:**
   - Personal configs live solely in gitignored `shared/` and auto-mirror to `extension/shared/` when MCP runs (`shared/sync.py`).
-  - Backed by **74 offline unit tests** (`httpx.MockTransport` + mocked Playwright contexts) covering parsers, mathematical solvers, rate-limit backoff, Playwright lifecycle, company research, tailoring workflows, and dual-mode apply / JobStore save safety valves.
+  - Backed by **77 offline unit tests** (`httpx.MockTransport` + mocked Playwright contexts) covering parsers, mathematical solvers, rate-limit backoff, Playwright lifecycle, company research & health checks, tailoring workflows, and dual-mode apply / JobStore save safety valves.
 
 ---
 
@@ -84,9 +84,9 @@ flowchart LR
 
 ```text
 .
-├── mcp/                  # Python MCP Server (25 tools, async Playwright, dual-mode apply, 74 unit tests)
+├── mcp/                  # Python MCP Server (28 tools, async Playwright, health check, dual-mode apply)
 ├── extension/            # Chrome MV3 Extension (104, Yourator, LinkedIn, Greenhouse, Workday, Google Careers)
-├── apps-script/          # Google Apps Script Web App backend (34-col Sheet API & auto-sort)
+├── apps-script/          # Google Apps Script Web App backend (36-col Sheet API & auto-sort)
 ├── shared/               # Single-source config templates (*.example.*) & sync.py
 ├── docs/                 # Detailed setup, 5-stage workflow playbook, and troubleshooting
 └── drafts/               # Local gitignored per-job resume & cover letter packs
@@ -114,6 +114,6 @@ flowchart LR
 
 ## Documentation
 
-- **[Setup & Configuration Guide (`docs/SETUP.md`)](docs/SETUP.md)** — Full 34-column Sheet schema, scoring rubric formula, Apps Script setup, MCP tool reference, and Playwright profile warmup.
+- **[Setup & Configuration Guide (`docs/SETUP.md`)](docs/SETUP.md)** — Full 36-column Sheet schema, scoring rubric formula, Apps Script setup, MCP tool reference, and Playwright profile warmup.
 - **[End-to-End Workflows & Prompt Playbook (`docs/WORKFLOWS.md`)](docs/WORKFLOWS.md)** — Complete 5-stage operating guide and copy-paste MCP prompt cookbook.
 - **[Troubleshooting & Env Reference (`docs/TROUBLESHOOTING.md`)](docs/TROUBLESHOOTING.md)** — Fixes for 104 `403` / Workday `429` / Playwright cooldowns, env vars, Chrome MV3 reloads, Apps Script, and Gemini API errors.

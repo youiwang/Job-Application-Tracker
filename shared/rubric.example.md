@@ -51,7 +51,7 @@ Score `scoreComp`, `scoreTech`, `scoreLoc`, `scoreCult` as integers `1–5`, and
 - `region`: `"TW"`, `"US"`, or `"EU"`
 - `visa`: One of `"Local (TW)"`, `"Visa Sponsored + Reloc"`, `"Visa Sponsored Only"`, `"No Sponsorship"`, `"Unclear"`
 - `source`: `"104"`, `"Google Careers"`, `"Trend Micro Careers"`, `"Appier Careers"`, `"Greenhouse"`, `"LinkedIn"`, `"Workday"`, etc.
-- `status`: Default `"Wishlist"` (valid: `Wishlist`, `Applied`, `OA/Take-home`, `1st Round`, `2nd Round`, `Final Round`, `Offer`, `Rejected`, `Ghosted`, `Closed`)
+- `status`: Default `"Wishlist"` (valid: `Wishlist`, `Applied`, `OA/Take-home`, `1st Round`, `2nd Round`, `Final Round`, `Offer`, `Declined`, `Rejected`, `Ghosted`, `Closed`; use `Declined` when the candidate opts out/declines an invite, interview, or offer)
 - `location`: Office city/district or remote location
 - `workMode`: Strictly `"Onsite"`, `"Hybrid"`, or `"Remote"`
 - `comp`: Realistic annual total-comp estimate (e.g. `"<CURRENCY> <ESTIMATED_RANGE> (est. from 面議)"` or converted monthly * 14)
@@ -70,3 +70,13 @@ Score `scoreComp`, `scoreTech`, `scoreLoc`, `scoreCult` as integers `1–5`, and
   [亮點與破局] 核心優勢、薪資預估理由，以及面試或談薪的破局策略。
   ```
 - `postingFreshness` *(optional, AI 欄 `更新/活躍度`)*: 單一參考欄位，合併記錄職缺更新日與 HR 活躍訊號（依各平台格式彈性填入，例如 104：`2026-12-10｜2 天內聯絡過求職者｜徵才行為活躍`、Yourator：`一週內更新`、Workday：`Posted Yesterday`、Greenhouse/Ashore：`2026-12-11`）
+- `companyHealth` *(optional, AJ 欄 `公司體檢`)*: 員工視角公司體檢（單筆深度評估、投遞/寫自薦信前、或透過 `company_health_check` 執行；初篩批次可留空），嚴格依以下五段精簡繁體中文格式輸出並誠實標註樣本量與偏差：
+  ```text
+  🟢/🟡/🔴 [總結] 一句話定位（例：合法、穩定、不加班，但員工不快樂；註明樣本偏小／偏向離職者視角）
+  [勞資] 近 3 年勞動法令違規次數（勞基法/性平法/就服法）與裁罰/欠薪/爭議新聞
+  [評價] 面試趣/GoodJob/PTT/Glassdoor 綜合分數（對照全站）、核心細項與平均在職年資（流動率訊號）
+  [工時薪資] 日/週均工時、加班頻率、實報薪資樣本（標註職稱與年份）與福利表落差
+  [體質] 上市櫃/興櫃/母公司背景、成立年份、近期營收/EPS/毛利率或募資與成長趨勢
+  ```
+  - 燈號：`🟢` 體質與口碑俱佳、`🟡` 合法穩定但有明顯短板或樣本有限、`🔴` 重大勞資違法／欠薪裁員或高壓毒文化紅旗。
+  - 若實查結果與原本僅靠 JD 預估的 `scoreCult`（S 欄）或 `qolMod`（T 欄）有明顯落差，請透過 `record_company_health_check` 同步校準。

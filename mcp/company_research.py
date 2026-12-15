@@ -1,12 +1,14 @@
-"""Company research helpers for resume & cover letter tailoring.
+"""Company research & employee-perspective health check helpers.
 
 Combines:
 1. 104 Company Profile API (`/api/companies/<custNo>/content`): official website, business scope,
-   company intro, main products/services, industry, and headcount.
+   company intro, main products/services, welfare table (for cross-checking against employee reports),
+   industry, capital, and headcount.
 2. Official website crawler (homepage + up to 2 high-signal about/products/technology subpages)
    using fast `httpx` with automatic Playwright Persistent Context fallback for JS-rendered SPAs.
-3. Focused search queries (`suggestedWebQueries`) so AI clients with built-in Google/Web search
-   can supplement official site data with recent product launches, business news, or tech blogs.
+3. Focused search queries (`suggestedWebQueries`) for products/tech plus structured employee-perspective
+   due diligence queries (`healthCheckWebQueries` & `healthCheckFramework`) covering labor disputes,
+   employee reviews/turnover signals, real work hours & compensation, and financial fundamentals.
 """
 
 from __future__ import annotations
@@ -40,9 +42,46 @@ _ATS_HOSTS = (
 )
 
 _LEGAL_SUFFIX_RE = re.compile(
-    r"(?:股份有限公司|有限公司|控股公司|分公司|台灣分公司|臺灣分公司|\b(?:Inc\.?|Corp\.?|Ltd\.?|LLC|Co\.?,?\s*Ltd\.?|Pte\.?\s*Ltd\.?)\b)\s*$",
+    r"(?:股份有限公司|有限公司|控股公司|台灣分公司|臺灣分公司|分公司|\b(?:Taiwan\s+Branch|Inc\.?|Corp\.?|Ltd\.?|LLC|Co\.?,?\s*Ltd\.?|Pte\.?\s*Ltd\.?)\b)\s*$",
     re.IGNORECASE,
 )
+
+_GENERIC_COMPANY_TOKENS = {
+    "taiwan",
+    "tw",
+    "taipei",
+    "global",
+    "group",
+    "holdings",
+    "holding",
+    "international",
+    "technology",
+    "technologies",
+    "tech",
+    "software",
+    "digital",
+    "solutions",
+    "services",
+    "systems",
+    "corp",
+    "inc",
+    "ltd",
+    "llc",
+    "co",
+    "台灣",
+    "臺灣",
+    "台北",
+    "臺北",
+    "集團",
+    "國際",
+    "科技",
+    "資訊",
+    "數位",
+    "軟體",
+    "金融",
+    "電子",
+    "控股",
+}
 
 _SKIP_LINK_EXTENSIONS = (
     ".pdf",
@@ -123,15 +162,69 @@ def extract_104_cust_no(url_or_id: str) -> str | None:
     return None
 
 
-def _short_company_name(company_name: str) -> str:
+def short_company_name(company_name: str) -> str:
     cleaned = (company_name or "").strip()
-    # Handle 104 style "Brand_LegalName" or "(Brand)LegalName"
+    # Handle 104 style "Brand_LegalName"
     if "_" in cleaned:
         first = cleaned.split("_", 1)[0].strip()
         if len(first) >= 2:
             cleaned = first
-    cleaned = _LEGAL_SUFFIX_RE.sub("", cleaned).strip(" -_　")
+    while True:
+        updated = _LEGAL_SUFFIX_RE.sub("", cleaned).strip(" -_　,.")
+        if updated == cleaned:
+            break
+        cleaned = updated
     return cleaned or (company_name or "").strip()
+
+
+_short_company_name = short_company_name
+
+
+def normalize_company_key(company_name: str) -> str:
+    """Normalize a company name for exact comparison (lowercase, strip legal suffixes & extra whitespace)."""
+    cleaned = re.sub(r"\s+", " ", (company_name or "").replace("\u3000", " ")).strip()
+    while True:
+        updated = _LEGAL_SUFFIX_RE.sub("", cleaned).strip(" -_,./|()（）")
+        if updated == cleaned:
+            break
+        cleaned = updated
+    return cleaned.lower()
+
+
+def _extract_company_identity_tokens(company_name: str) -> set[str]:
+    """Extract distinctive normalized full/segment company identifiers without generic noise."""
+    raw = re.sub(r"\s+", " ", (company_name or "").replace("\u3000", " ")).strip()
+    if not raw:
+        return set()
+
+    candidates: list[str] = [raw]
+    # Split composite 104 / bilingual names such as "Brand_LegalName" or "TrendAI (Trend Micro)"
+    parts = re.split(r"[_/|()（）]+", raw)
+    candidates.extend(parts)
+
+    tokens: set[str] = set()
+    for part in candidates:
+        norm = normalize_company_key(part)
+        if not norm or norm in _GENERIC_COMPANY_TOKENS:
+            continue
+        cjk_count = len(re.findall(r"[\u4e00-\u9fff]", norm))
+        alnum_count = len(re.findall(r"[a-z0-9]", norm))
+        if cjk_count >= 2 or alnum_count >= 3:
+            tokens.add(norm)
+    return tokens
+
+
+def companies_match(company_a: str, company_b: str) -> bool:
+    """Return True when two company names reliably refer to the same company (safe for Sheet sync)."""
+    key_a = normalize_company_key(company_a)
+    key_b = normalize_company_key(company_b)
+    if not key_a or not key_b:
+        return False
+    if key_a == key_b:
+        return True
+    tokens_a = _extract_company_identity_tokens(company_a)
+    tokens_b = _extract_company_identity_tokens(company_b)
+    return bool(tokens_a and tokens_b and (tokens_a & tokens_b))
 
 
 def normalize_public_http_url(raw_url: str) -> str:
@@ -371,6 +464,21 @@ async def fetch_104_company_profile(
         }
 
     website = normalize_public_http_url(str(d.get("custLink") or ""))
+    welfare_tags: list[str] = []
+    seen_tags: set[str] = set()
+    for tag_field in ("legalTagNames", "tagNames"):
+        raw_tags = d.get(tag_field)
+        if isinstance(raw_tags, list):
+            for item in raw_tags:
+                tag = str(item or "").strip()
+                if tag and tag not in seen_tags:
+                    seen_tags.add(tag)
+                    welfare_tags.append(tag)
+                    if len(welfare_tags) >= 20:
+                        break
+        if len(welfare_tags) >= 20:
+            break
+
     out: dict[str, Any] = {
         "ok": True,
         "custNo": clean_no,
@@ -384,7 +492,13 @@ async def fetch_104_company_profile(
         "profile": strip_html_and_compact(str(d.get("profile") or ""))[:2000],
         "products": strip_html_and_compact(str(d.get("product") or ""))[:2000],
         "management": strip_html_and_compact(str(d.get("management") or ""))[:800],
+        "welfare": strip_html_and_compact(str(d.get("welfare") or ""))[:1500],
     }
+    if welfare_tags:
+        out["welfareTags"] = welfare_tags
+    address = str(d.get("address") or "").strip()
+    if address:
+        out["address"] = address
     if res.via and res.via != "httpx":
         out["fetchedVia"] = res.via
     return out
@@ -464,7 +578,7 @@ async def fetch_official_website_summary(
 
 def build_company_web_search_queries(company_name: str, role: str = "") -> list[str]:
     """Return 2-3 focused web/Google search queries for AI clients with built-in web search."""
-    short_name = _short_company_name(company_name)
+    short_name = short_company_name(company_name)
     if not short_name:
         return []
     queries = [
@@ -477,6 +591,88 @@ def build_company_web_search_queries(company_name: str, role: str = "") -> list[
     return queries
 
 
+def build_health_check_web_queries(
+    company_name: str,
+    *,
+    legal_name: str = "",
+    region: str = "TW",
+) -> dict[str, list[str]]:
+    """Return 4-pillar employee-perspective due diligence web queries (labor, reviews, hours/comp, fundamentals)."""
+    short_name = short_company_name(company_name)
+    clean_legal = (legal_name or company_name or "").strip()
+    if not short_name and not clean_legal:
+        return {}
+
+    primary = short_name or clean_legal
+    legal_target = clean_legal or primary
+    norm_region = (region or "TW").strip().upper()
+
+    if norm_region != "TW":
+        return {
+            "labor_disputes": [
+                f'"{primary}" layoffs OR WARN OR labor violation OR lawsuit',
+            ],
+            "employee_reviews": [
+                f'"{primary}" Glassdoor OR Blind engineering culture turnover review',
+            ],
+            "hours_and_comp": [
+                f'"{primary}" levels.fyi OR Glassdoor compensation WLB hours',
+            ],
+            "company_fundamentals": [
+                f'"{primary}" revenue earnings funding layoffs financial outlook',
+            ],
+        }
+
+    return {
+        "labor_disputes": [
+            f'"{legal_target}" 違反勞動法令 OR 勞基法 OR 裁罰 site:announcement.mol.gov.tw OR 勞動部',
+            f'"{primary}" 勞資糾紛 OR 欠薪 OR 資遣 OR 裁員 OR 違法',
+        ],
+        "employee_reviews": [
+            f'"{primary}" 面試趣 OR GoodJob 評價 年資 流動率',
+            f'"{primary}" site:ptt.cc (Soft_Job OR Tech_Job OR Salary) 評價 OR 心得',
+        ],
+        "hours_and_comp": [
+            f'"{primary}" 比薪水 OR GoodJob OR 面試趣 工時 加班 薪資 年薪',
+            f'"{primary}" 教育訓練 OR 福利 OR 調薪 心得',
+        ],
+        "company_fundamentals": [
+            f'"{primary}" 營收 EPS 毛利率 財報 OR 興櫃 OR 上市櫃 OR 轉投資',
+            f'"{primary}" 募資 OR 獲利 OR 虧損 OR 裁員 OR 組織調整 新聞',
+        ],
+    }
+
+
+def build_health_check_framework(company_name: str = "", *, region: str = "TW") -> dict[str, Any]:
+    """Return structured employee-perspective due diligence checklist and AJ-column formatting template."""
+    return {
+        "company": (company_name or "").strip(),
+        "region": (region or "TW").strip().upper() or "TW",
+        "targetColumn": "AJ (companyHealth / 公司體檢)",
+        "trafficLights": {
+            "🟢": "體質與員工口碑俱佳（無重大違法、工時/待遇合理、成長與評價正向）",
+            "🟡": "合法穩定但有明顯短板，或樣本偏小／資訊有限（需面試再驗證）",
+            "🔴": "重大勞資違法／欠薪裁員風險，或高壓血汗／嚴重毒文化紅旗",
+        },
+        "cellTemplate": (
+            "🟢/🟡/🔴 [總結] 一句話定位（含樣本量與離職者視角提醒）\n"
+            "[勞資] 近3年勞動法令違規次數（勞基法/性平法/就服法）與裁罰/欠薪/爭議新聞\n"
+            "[評價] 面試趣/GoodJob/PTT/Glassdoor 綜合分數（對照全站）、關鍵細項與平均在職年資（流動率訊號）\n"
+            "[工時薪資] 日/週均工時、加班頻率、實報薪資樣本（標註職稱與年份）與福利表落差\n"
+            "[體質] 上市櫃/興櫃/母公司背景、成立年份、近期營收/EPS/毛利率或募資與成長趨勢"
+        ),
+        "calibrationGuidance": (
+            "若實查後的員工評價、流動率、加班或福利落差與原本僅憑 JD 預估的 scoreCult (S 欄) / qolMod (T 欄) 有明顯差異，"
+            "請透過 record_company_health_check 一併校準並寫入 AJ 欄（同公司多職缺會自動同步 companyHealth；"
+            "若同公司同時有 Onsite 與 Hybrid 職缺，qolMod 預設僅更新指定列以免誤蓋工作型態加分）。"
+        ),
+        "truthfulnessRules": (
+            "嚴禁捏造分數、工時、年資或財報數字；查無公開紀錄或樣本偏小（例如僅 3 則）時必須明確標註，"
+            "並註明評價可能偏向離職者視角；絕不繞過登入牆或 CAPTCHA。"
+        ),
+    }
+
+
 async def research_company_profile(
     company_name: str = "",
     *,
@@ -484,11 +680,13 @@ async def research_company_profile(
     company_url: str = "",
     cust_no_104: str = "",
     role: str = "",
+    region: str = "TW",
     include_website: bool = True,
+    include_health_check: bool = True,
     max_subpages: int = 2,
     browser_manager: BrowserManager | None = None,
 ) -> dict[str, Any]:
-    """Gather company business scope, products, and tech signals from 104 company profile + official website."""
+    """Gather company business scope, products, 104 welfare, official website, and employee health check queries."""
     warnings: list[str] = []
     sources_used: list[str] = []
     resolved_company = (company_name or "").strip()
@@ -551,7 +749,15 @@ async def research_company_profile(
         )
 
     queries = build_company_web_search_queries(resolved_company, role=role)
-    ok = bool(sources_used) or bool(queries)
+    legal_name = ""
+    if isinstance(company_104, dict) and company_104.get("ok"):
+        legal_name = str(company_104.get("company") or "").strip()
+    health_queries = (
+        build_health_check_web_queries(resolved_company, legal_name=legal_name, region=region)
+        if include_health_check and resolved_company
+        else {}
+    )
+    ok = bool(sources_used) or bool(queries) or bool(health_queries)
 
     result: dict[str, Any] = {
         "ok": ok,
@@ -560,6 +766,9 @@ async def research_company_profile(
         "sourcesUsed": sources_used,
         "suggestedWebQueries": queries,
     }
+    if include_health_check and resolved_company:
+        result["healthCheckWebQueries"] = health_queries
+        result["healthCheckFramework"] = build_health_check_framework(resolved_company, region=region)
     if company_104 is not None:
         result["company104"] = company_104
     if website_research is not None:

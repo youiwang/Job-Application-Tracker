@@ -347,23 +347,27 @@ function applyScoredToForm(drawer, s) {
   if (s.cvAction !== undefined) {
     drawer.querySelector("#jts-cvAction").value = s.cvAction || "";
   }
-  if (s.scoreComp !== undefined) {
+  if (s.scoreComp !== undefined && s.scoreComp !== null && s.scoreComp !== "") {
     drawer.querySelector("#jts-s1").value = Number(s.scoreComp);
   }
-  if (s.scoreTech !== undefined) {
+  if (s.scoreTech !== undefined && s.scoreTech !== null && s.scoreTech !== "") {
     drawer.querySelector("#jts-s2").value = Number(s.scoreTech);
   }
-  if (s.scoreLoc !== undefined) {
+  if (s.scoreLoc !== undefined && s.scoreLoc !== null && s.scoreLoc !== "") {
     drawer.querySelector("#jts-s3").value = Number(s.scoreLoc);
   }
-  if (s.scoreCult !== undefined) {
+  if (s.scoreCult !== undefined && s.scoreCult !== null && s.scoreCult !== "") {
     drawer.querySelector("#jts-s4").value = Number(s.scoreCult);
   }
-  if (s.qolMod !== undefined) {
+  if (s.qolMod !== undefined && s.qolMod !== null && s.qolMod !== "") {
     drawer.querySelector("#jts-qol").value = Number(s.qolMod);
   }
   if (s.notes !== undefined) {
     drawer.querySelector("#jts-notes").value = s.notes || "";
+  }
+  if (s.companyHealth !== undefined) {
+    const chEl = drawer.querySelector("#jts-companyHealth");
+    if (chEl) chEl.value = s.companyHealth || "";
   }
   if (s.jdSummary !== undefined) {
     drawer.querySelector("#jts-jd").value = s.jdSummary || "";
@@ -2453,6 +2457,7 @@ function renderDrawerForm(drawer, options) {
     qolMod: 0,
     jdSummary: scrapedCache.jdText.slice(0, 300),
     notes: "",
+    companyHealth: "",
   };
 
   const salaryDiffNote =
@@ -2473,8 +2478,11 @@ function renderDrawerForm(drawer, options) {
       <button id="jts-mcp-queue-btn" style="width:100%;padding:9px;background:#7c3aed;color:#fff;border:none;border-radius:6px;font-weight:700;font-size:12px;cursor:pointer;margin-bottom:6px;">
         🤖 存入待評分佇列（交給 MCP 評分）
       </button>
-      <button id="jts-mcp-copy-cmd-btn" style="width:100%;padding:7px;background:#fff;color:#6d28d9;border:1px solid #c4b5fd;border-radius:6px;font-weight:600;font-size:11px;cursor:pointer;">
+      <button id="jts-mcp-copy-cmd-btn" style="width:100%;padding:7px;background:#fff;color:#6d28d9;border:1px solid #c4b5fd;border-radius:6px;font-weight:600;font-size:11px;cursor:pointer;margin-bottom:6px;">
         📋 複製 MCP 單筆即時評估指令
+      </button>
+      <button id="jts-mcp-copy-health-btn" style="width:100%;padding:7px;background:#fff;color:#0f766e;border:1px solid #99f6e4;border-radius:6px;font-weight:600;font-size:11px;cursor:pointer;">
+        🏥 複製 MCP 公司體檢指令
       </button>
       <div id="jts-mcp-msg" style="margin-top:6px;font-size:11px;color:#059669;word-break:break-word;"></div>
     </div>
@@ -2483,7 +2491,7 @@ function renderDrawerForm(drawer, options) {
   const manualPanelHtml = `
     <details id="jts-manual-box" style="margin-bottom:12px;border:1px solid #1E3A8A;border-radius:6px;background:#f8fafc;overflow:hidden;">
       <summary style="cursor:pointer;padding:9px 12px;background:#1E3A8A;color:#fff;font-weight:600;font-size:13px;list-style:none;display:flex;justify-content:space-between;align-items:center;">
-        <span>🤖 深度分析 (點擊即複製 Prompt)</span>
+        <span>🤖 深度分析 + 公司體檢 (點擊即複製 Prompt)</span>
         <span style="font-size:11px;opacity:0.85;">▼</span>
       </summary>
       <div style="padding:10px;">
@@ -2534,6 +2542,7 @@ function renderDrawerForm(drawer, options) {
         "2nd Round",
         "Final Round",
         "Offer",
+        "Declined",
         "Rejected",
         "Ghosted",
         "Closed",
@@ -2596,7 +2605,21 @@ function renderDrawerForm(drawer, options) {
     <textarea id="jts-cvAction" rows="2" style="width:100%;padding:6px;margin:4px 0 10px;box-sizing:border-box;">${data.cvAction || ""}</textarea>
 
     <label>評語 / 筆記</label>
-    <textarea id="jts-notes" rows="3" style="width:100%;padding:6px;margin:4px 0 10px;box-sizing:border-box;">${data.notes || ""}</textarea>
+    <textarea id="jts-notes" rows="3" style="width:100%;padding:6px;margin:4px 0 10px;box-sizing:border-box;">${escapeHtml(data.notes || "")}</textarea>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:2px;">
+      <label style="margin:0;">公司體檢</label>
+      <div style="display:flex;gap:4px;">
+        <button id="jts-health-copy-btn" type="button" style="padding:2px 7px;background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;border-radius:4px;font-size:11px;font-weight:600;cursor:pointer;">
+          📋 複製體檢 Prompt
+        </button>
+        <button id="jts-health-paste-btn" type="button" style="padding:2px 7px;background:#f0fdf4;color:#166534;border:1px solid #bbf7d0;border-radius:4px;font-size:11px;font-weight:600;cursor:pointer;">
+          ⚡ 貼上解析
+        </button>
+      </div>
+    </div>
+    <textarea id="jts-companyHealth" rows="4" placeholder="🟢/🟡/🔴 [總結] ...&#10;[勞資] ...&#10;[評價] ...&#10;[工時薪資] ...&#10;[體質] ..." style="width:100%;padding:6px;margin:4px 0 4px;box-sizing:border-box;">${escapeHtml(data.companyHealth || "")}</textarea>
+    <div id="jts-health-msg" style="font-size:11px;color:#059669;margin:0 0 10px;min-height:0;word-break:break-word;"></div>
 
     <label>JD 摘要</label>
     <textarea id="jts-jd" rows="3" style="width:100%;padding:6px;margin:4px 0 12px;box-sizing:border-box;">${data.jdSummary || ""}</textarea>
@@ -2714,6 +2737,139 @@ function renderDrawerForm(drawer, options) {
         mcpMsg.style.color = "#dc2626";
         mcpMsg.textContent = "複製失敗: " + err.message;
       }
+    };
+  }
+
+  const mcpCopyHealthBtn = drawer.querySelector("#jts-mcp-copy-health-btn");
+  if (mcpCopyHealthBtn) {
+    mcpCopyHealthBtn.onclick = async () => {
+      const mcpMsg = drawer.querySelector("#jts-mcp-msg");
+      const companyName = (
+        drawer.querySelector("#jts-company")?.value ||
+        scrapedCache.company ||
+        ""
+      ).trim();
+      const targetStr = companyName
+        ? `「${companyName}」（${scrapedCache.link}）`
+        : scrapedCache.link;
+      const cmd = `請用 job-tracker MCP 的 company_health_check 流程，幫我做 ${targetStr} 的員工視角公司體檢，並同步寫回 Google Sheet AJ 欄。`;
+      try {
+        await navigator.clipboard.writeText(cmd);
+        mcpMsg.style.color = "#0f766e";
+        mcpMsg.textContent = "✅ 已複製 MCP 公司體檢指令！直接貼到 Antigravity 或 Claude 即可。";
+      } catch (err) {
+        mcpMsg.style.color = "#dc2626";
+        mcpMsg.textContent = "複製失敗: " + err.message;
+      }
+    };
+  }
+
+  const healthCopyBtn = drawer.querySelector("#jts-health-copy-btn");
+  if (healthCopyBtn) {
+    healthCopyBtn.onclick = async () => {
+      const healthMsg = drawer.querySelector("#jts-health-msg");
+      healthMsg.textContent = "";
+      const origText = healthCopyBtn.textContent;
+      try {
+        const res = await sendRuntimeMessage({
+          type: "BUILD_HEALTH_CHECK_PROMPT",
+          payload: {
+            company:
+              drawer.querySelector("#jts-company")?.value ||
+              scrapedCache.company ||
+              "",
+            role:
+              drawer.querySelector("#jts-role")?.value ||
+              scrapedCache.role ||
+              "",
+            location:
+              drawer.querySelector("#jts-loc")?.value ||
+              scrapedCache.location ||
+              "",
+            workMode:
+              drawer.querySelector("#jts-mode")?.value ||
+              scrapedCache.workMode ||
+              "",
+            rawSalary:
+              scrapedCache.rawSalary ||
+              drawer.querySelector("#jts-comp")?.value ||
+              "",
+            scoreCult: drawer.querySelector("#jts-s4")?.value ?? "",
+            qolMod: drawer.querySelector("#jts-qol")?.value ?? "",
+            jdText: scrapedCache.jdText || "",
+          },
+        });
+        if (!res?.ok || !res.prompt) {
+          throw new Error(res?.error || "無法產生體檢 Prompt");
+        }
+        await navigator.clipboard.writeText(res.prompt);
+        healthCopyBtn.textContent = "✅ 已複製";
+        healthMsg.style.color = "#059669";
+        healthMsg.textContent =
+          "已複製體檢 Prompt！貼到 ChatGPT / Gemini Web 查詢後，複製回覆點「⚡ 貼上解析」。";
+        setTimeout(() => {
+          healthCopyBtn.textContent = origText;
+        }, 1500);
+      } catch (err) {
+        healthMsg.style.color = "#dc2626";
+        healthMsg.textContent = err.message.includes("context invalidated")
+          ? "擴充功能已更新，請先按 F5 重新整理此頁面！"
+          : "複製失敗: " + err.message;
+      }
+    };
+  }
+
+  const healthPasteBtn = drawer.querySelector("#jts-health-paste-btn");
+  if (healthPasteBtn) {
+    healthPasteBtn.onclick = async () => {
+      const healthMsg = drawer.querySelector("#jts-health-msg");
+      healthMsg.textContent = "";
+      let clipText = "";
+      try {
+        clipText = await navigator.clipboard.readText();
+      } catch (err) {
+        healthMsg.style.color = "#dc2626";
+        healthMsg.textContent =
+          "無法讀取剪貼簿（可直接 Ctrl+V 貼到下方文字框）：" + err.message;
+        return;
+      }
+      const trimmed = String(clipText || "").trim();
+      if (!trimmed) {
+        healthMsg.style.color = "#dc2626";
+        healthMsg.textContent = "剪貼簿目前為空，請先複製體檢回覆。";
+        return;
+      }
+
+      try {
+        const parsed = extractJsonFromText(trimmed);
+        if (parsed && typeof parsed.companyHealth === "string" && parsed.companyHealth.trim()) {
+          applyScoredToForm(drawer, {
+            companyHealth: parsed.companyHealth.trim(),
+            ...(parsed.scoreCult !== undefined && parsed.scoreCult !== null && parsed.scoreCult !== ""
+              ? { scoreCult: parsed.scoreCult }
+              : {}),
+            ...(parsed.qolMod !== undefined && parsed.qolMod !== null && parsed.qolMod !== ""
+              ? { qolMod: parsed.qolMod }
+              : {}),
+          });
+          const scoreNote =
+            (parsed.scoreCult !== undefined && parsed.scoreCult !== null && parsed.scoreCult !== "") ||
+            (parsed.qolMod !== undefined && parsed.qolMod !== null && parsed.qolMod !== "")
+              ? "（已同步校準文化 / QoL 分數）"
+              : "";
+          healthMsg.style.color = "#059669";
+          healthMsg.textContent = `✅ 已解析並填入公司體檢${scoreNote}，確認無誤後按下方儲存至 Google Sheet。`;
+          return;
+        }
+      } catch (_) {
+        // Fallback below: allow pasting plain 5-section health check text directly
+      }
+
+      const chEl = drawer.querySelector("#jts-companyHealth");
+      if (chEl) chEl.value = trimmed;
+      healthMsg.style.color = "#059669";
+      healthMsg.textContent =
+        "✅ 已直接貼入純文字體檢內容，確認無誤後按下方儲存至 Google Sheet。";
     };
   }
 
@@ -2847,6 +3003,9 @@ function renderDrawerForm(drawer, options) {
       const appliedDateVal = (
         drawer.querySelector("#jts-appliedDate")?.value || ""
       ).trim();
+      const companyHealthVal = (
+        drawer.querySelector("#jts-companyHealth")?.value || ""
+      ).trim();
       const hasExistingAppliedDate = Boolean(
         String(currentRecord?.appliedDate ?? "").trim(),
       );
@@ -2889,6 +3048,9 @@ function renderDrawerForm(drawer, options) {
         redFlags: drawer.querySelector("#jts-redFlags").value,
         cvAction: drawer.querySelector("#jts-cvAction").value,
         notes: drawer.querySelector("#jts-notes").value,
+        ...(companyHealthVal || currentRecord?.companyHealth
+          ? { companyHealth: companyHealthVal }
+          : {}),
         jdSummary: drawer.querySelector("#jts-jd").value,
         lastSynced: new Date().toLocaleString("zh-TW", { hour12: false }),
       };
@@ -3314,7 +3476,7 @@ function renderJobStoreInlineBadge(item) {
     } else {
       text = `✓ ${tierTxt} (${scoreTxt})${statusTxt}`;
 
-      if (match.status === "Closed") {
+      if (match.status === "Closed" || match.status === "Declined") {
         bg = "#e2e8f0";
         color = "#475569";
       } else if (match.tier === "Tier S") {
@@ -3371,7 +3533,7 @@ function getJobStoreActionCounts() {
     if (!m) {
       notInSheet++;
     } else {
-      if (m.status !== "Closed") needCloseSync++;
+      if (m.status !== "Closed" && m.status !== "Declined") needCloseSync++;
       if (!m.status || m.status === "Wishlist") needApplySync++;
     }
   }
@@ -3799,7 +3961,7 @@ function renderJobStoreStatusSyncMode(drawer, tab) {
     .map((job) => ({ job, sheet: findSheetMatch(job) }))
     .filter(({ sheet }) => {
       if (!sheet) return false;
-      if (isOff) return sheet.status !== "Closed";
+      if (isOff) return sheet.status !== "Closed" && sheet.status !== "Declined";
       return !sheet.status || sheet.status === "Wishlist";
     });
 

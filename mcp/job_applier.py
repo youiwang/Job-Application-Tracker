@@ -45,6 +45,7 @@ BLOCKED_EXISTING_STATUSES = {
     "2nd Round",
     "Final Round",
     "Offer",
+    "Declined",
     "Rejected",
     "Ghosted",
     "Closed",

@@ -20,7 +20,7 @@ from browser_manager import (
     get_active_browser_manager,
     set_active_browser_manager,
 )
-from company_research import research_company_profile
+from company_research import companies_match, research_company_profile
 from config_loader import (
     load_candidate_profile,
     load_config,
@@ -42,6 +42,7 @@ from job_fetcher import (
     compute_score_and_tier,
     fetch_job_posting as fetch_job_posting_from_web,
     fetch_job_postings_batch as fetch_job_postings_batch_from_web,
+    normalize_job_url,
 )
 from job_finder import SUPPORTED_SOURCES, find_jobs_across_sources
 from tailoring import (
@@ -108,8 +109,11 @@ mcp = MCPServer(
         "and write results back via save_job or batch_upsert_jobs. "
         "To score jobs queued from the Chrome extension's MCP Mode, call list_jobs(unscored_only=True, include_details=True). "
         "For resume & cover letter tailoring, call get_tailoring_context (optionally with include_company_research=True "
-        "or research_company to inspect 104 company info + official website products/tech), persist confirmed interview facts via "
-        "save_confirmed_evidence, save approved packs via save_tailoring_draft, and log cvVersion via record_tailoring_result. "
+        "or research_company to inspect 104 company info/welfare + official website products/tech + employee health-check queries), "
+        "persist confirmed interview facts via save_confirmed_evidence, save approved packs via save_tailoring_draft, and log cvVersion via record_tailoring_result. "
+        "For employee-perspective company due diligence (labor law violations, reviews/turnover, real hours/comp vs welfare table, financial fundamentals), "
+        "use research_company(include_health_check=True) + built-in web search and persist structured 5-section findings to Sheet column AJ (companyHealth / 公司體檢) "
+        "via record_company_health_check (auto-syncs same-company rows and optionally calibrates scoreCult/qolMod). "
         "When the user supplies an updated resume (LaTeX, Markdown, or plain text), call get_candidate_docs first "
         "to preserve existing preferences, then call sync_candidate_profile to update shared/profile.md, "
         "shared/evidence_bank.md, and optional shared/cover_letter_voice.md and auto-mirror to extension/shared/. "
@@ -129,6 +133,7 @@ VALID_STATUSES = {
     "2nd Round",
     "Final Round",
     "Offer",
+    "Declined",
     "Rejected",
     "Ghosted",
     "Closed",
@@ -157,6 +162,38 @@ def _is_unscored(job: dict[str, Any]) -> bool:
     total = job.get("totalScore")
     tier = str(job.get("tier") or "").strip()
     return (total is None or str(total).strip() == "") and not tier
+
+
+def _parse_int_in_range(value: Any, low: int, high: int) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        num = float(text)
+    except ValueError:
+        return None
+    if not num.is_integer():
+        return None
+    ival = int(num)
+    return ival if low <= ival <= high else None
+
+
+def _preview_row_score(
+    row: dict[str, Any],
+    *,
+    score_cult_override: int | None = None,
+    qol_mod_override: int | None = None,
+) -> dict[str, Any] | None:
+    s_comp = _parse_int_in_range(row.get("scoreComp"), 1, 5)
+    s_tech = _parse_int_in_range(row.get("scoreTech"), 1, 5)
+    s_loc = _parse_int_in_range(row.get("scoreLoc"), 1, 5)
+    s_cult = score_cult_override if score_cult_override is not None else _parse_int_in_range(row.get("scoreCult"), 1, 5)
+    if None in (s_comp, s_tech, s_loc, s_cult):
+        return None
+    qol = qol_mod_override if qol_mod_override is not None else (_parse_int_in_range(row.get("qolMod"), -2, 2) or 0)
+    return compute_score_and_tier(s_comp, s_tech, s_loc, s_cult, qol)
 
 
 def _sanitize_record(rec: dict[str, Any]) -> dict[str, Any]:
@@ -649,7 +686,7 @@ async def lookup_job(
 ) -> dict[str, Any]:
     """Look up a single tracked job in Google Sheets by normalized URL or company + role.
 
-    Returns the full 35-column record (including optional AH Cover Letter and AI postingFreshness) if found.
+    Returns the full 36-column record (including optional AH Cover Letter, AI postingFreshness, and AJ companyHealth) if found.
     Pass `sheet_name` (e.g. 'Overseas') to target an alternate tab; defaults to 'Applications'.
     """
     if not url and not (company and role):
@@ -688,6 +725,7 @@ async def save_job(
     applied_date: str | None = None,
     cover_letter: str | None = None,
     posting_freshness: str | None = None,
+    company_health: str | None = None,
     sheet_name: str = "",
 ) -> dict[str, Any]:
     """Insert or update a single job in Google Sheets and auto-sort by Tier & Total Score.
@@ -733,6 +771,7 @@ async def save_job(
         "appliedDate": applied_date,
         "coverLetter": cover_letter,
         "postingFreshness": posting_freshness,
+        "companyHealth": company_health,
     }
 
     clean_record = _sanitize_record(record)
@@ -750,7 +789,7 @@ async def batch_upsert_jobs(
     Each record uses camelCase keys matching the rubric: company, role, link, region, visa, source,
     location, workMode, comp, techStack, mustHaveMatch, niceToHaveMatch, redFlags, cvAction,
     scoreComp, scoreTech, scoreLoc, scoreCult, qolMod, jdSummary, notes (plus optional rowIndex, status,
-    cvVersion, coverLetter, postingFreshness for AI column 更新/活躍度).
+    cvVersion, coverLetter, postingFreshness for AI column 更新/活躍度, and companyHealth for AJ column 公司體檢).
     Pass `sheet_name` (e.g. 'Overseas') to target an alternate tab (auto-created from Applications template if missing).
     """
     if not records:
@@ -767,7 +806,7 @@ async def batch_update_status(
     updates: list[dict[str, Any]],
     sheet_name: str = "",
 ) -> dict[str, Any]:
-    """Batch update status (e.g. 'Applied', 'Closed', 'Rejected', 'Ghosted') for existing jobs.
+    """Batch update status (e.g. 'Applied', 'Declined', 'Closed', 'Rejected', 'Ghosted') for existing jobs.
 
     Each item should contain `status` (required) and at least one locator (`rowIndex`, `link`, or `company`+`role`),
     plus optional `appliedDate` (YYYY-MM-DD, only written when currently blank).
@@ -796,15 +835,19 @@ async def research_company(
     company_name: str = "",
     job_url: str = "",
     company_url: str = "",
+    region: str = "TW",
     include_website: bool = True,
+    include_health_check: bool = True,
     max_subpages: int = 2,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
-    """Research a target company's business scope, products, and technology from 104 company profile + official website.
+    """Research a target company's business/products AND employee-perspective health check signals.
 
-    Provide at least one of `company_name`, `job_url` (e.g. 104 job URL/ID or company career URL), or `company_url`
-    (official website or 104 company page). Automatically uses the shared Playwright Persistent Context as fallback
-    for JS-rendered websites, and returns `suggestedWebQueries` for supplementary Google/web search.
+    Combines 104 company profile (including `welfare` table, capital, headcount), official website crawler
+    (with automatic Playwright fallback for JS SPAs), `suggestedWebQueries` for products/tech, and
+    `healthCheckWebQueries` + `healthCheckFramework` covering 4 employee due-diligence pillars
+    (labor law violations, employee reviews & turnover/tenure, real hours/comp vs welfare table, financial fundamentals).
+    Provide at least one of `company_name`, `job_url` (e.g. 104 job URL/ID or company career URL), or `company_url`.
     """
     if not (company_name.strip() or job_url.strip() or company_url.strip()):
         return {
@@ -815,10 +858,231 @@ async def research_company(
         company_name=company_name,
         job_url=job_url,
         company_url=company_url,
+        region=region,
         include_website=include_website,
+        include_health_check=include_health_check,
         max_subpages=max_subpages,
         browser_manager=_resolve_browser_manager(ctx),
     )
+
+
+@mcp.tool()
+async def record_company_health_check(
+    company_health: str,
+    company: str = "",
+    job_url: str = "",
+    row_index: int | None = None,
+    sync_same_company: bool = True,
+    score_cult: int | None = None,
+    qol_mod: int | None = None,
+    apply_qol_to_same_company: bool = False,
+    sheet_name: str = "",
+) -> dict[str, Any]:
+    """Write structured employee-perspective company due diligence into Sheet column AJ (`companyHealth` / `公司體檢`).
+
+    Features:
+    - Auto-syncs `companyHealth` across all tracked rows for the same company when `sync_same_company=True` (default).
+    - Optionally calibrates `scoreCult` (Col S, 1-5) and/or `qolMod` (Col T, -2 to +2) on already-scored rows
+      without touching status, CV version, cover letter, notes, or interview dates (never half-scores unscored rows).
+    - Because `qolMod` includes role-specific Hybrid/Remote flexibility, when targeting a specific `job_url` / `row_index`,
+      `qol_mod` updates only that primary row unless `apply_qol_to_same_company=True` (whereas company-level calls with
+      no single row specified apply to all scored rows of that company).
+    """
+    clean_health = (company_health or "").strip()
+    if not clean_health:
+        raise ValueError("company_health must be a non-empty string.")
+
+    clean_company = (company or "").strip()
+    raw_url = (job_url or "").strip()
+    if not (clean_company or raw_url or row_index is not None):
+        raise ValueError("Provide at least one of company, job_url, or row_index.")
+
+    calibrated_cult: int | None = None
+    if score_cult is not None:
+        calibrated_cult = int(score_cult)
+        if not 1 <= calibrated_cult <= 5:
+            raise ValueError(f"score_cult must be an integer between 1 and 5 (got {calibrated_cult})")
+
+    calibrated_qol: int | None = None
+    if qol_mod is not None:
+        calibrated_qol = int(qol_mod)
+        if not -2 <= calibrated_qol <= 2:
+            raise ValueError(f"qol_mod must be an integer between -2 and 2 (got {calibrated_qol})")
+
+    target_norm_url = ""
+    if raw_url:
+        is_url, candidate_url = parse_job_url_or_104_id(raw_url)
+        target_norm_url = normalize_job_url(candidate_url if is_url else raw_url)
+
+    client = _get_client()
+    sheet_kwargs = {"sheet_name": sheet_name.strip()} if sheet_name.strip() else {}
+    list_res = await client.list_jobs(include_details=True, **sheet_kwargs)
+    if not list_res.get("ok"):
+        return list_res
+
+    jobs: list[dict[str, Any]] = list_res.get("jobs") or []
+    primary_row: dict[str, Any] | None = None
+
+    if row_index is not None:
+        for j in jobs:
+            if int(j.get("rowIndex") or 0) == int(row_index):
+                primary_row = j
+                break
+    if primary_row is None and target_norm_url:
+        for j in jobs:
+            if normalize_job_url(str(j.get("link") or "")) == target_norm_url:
+                primary_row = j
+                break
+
+    resolved_company = clean_company or (str(primary_row.get("company") or "").strip() if primary_row else "")
+    matched_rows: list[dict[str, Any]] = []
+    seen_row_indices: set[int] = set()
+
+    if primary_row is not None and primary_row.get("rowIndex"):
+        r_idx = int(primary_row["rowIndex"])
+        matched_rows.append(primary_row)
+        seen_row_indices.add(r_idx)
+
+    if sync_same_company and resolved_company:
+        for j in jobs:
+            r_idx = int(j.get("rowIndex") or 0)
+            if not r_idx or r_idx in seen_row_indices:
+                continue
+            if companies_match(str(j.get("company") or ""), resolved_company):
+                matched_rows.append(j)
+                seen_row_indices.add(r_idx)
+    elif not matched_rows and resolved_company:
+        for j in jobs:
+            r_idx = int(j.get("rowIndex") or 0)
+            if not r_idx:
+                continue
+            if companies_match(str(j.get("company") or ""), resolved_company):
+                matched_rows.append(j)
+                seen_row_indices.add(r_idx)
+                break
+
+    if not matched_rows:
+        target_desc = raw_url or clean_company or f"rowIndex={row_index}"
+        return {
+            "ok": False,
+            "found": False,
+            "error": f"No tracked job matched '{target_desc}' in Google Sheets.",
+        }
+
+    now_ts = _now_tw_str()
+    is_company_level_call = primary_row is None
+    patch_records: list[dict[str, Any]] = []
+    row_summaries: list[dict[str, Any]] = []
+    skipped_unscored_rows: list[dict[str, Any]] = []
+    qol_skipped_sibling_rows: list[dict[str, Any]] = []
+
+    for row in matched_rows:
+        r_idx = int(row["rowIndex"])
+        is_primary = primary_row is not None and r_idx == int(primary_row.get("rowIndex") or 0)
+        has_core_scores = all(
+            _parse_int_in_range(row.get(k), 1, 5) is not None
+            for k in ("scoreComp", "scoreTech", "scoreLoc")
+        )
+
+        patch: dict[str, Any] = {
+            "rowIndex": r_idx,
+            "companyHealth": clean_health,
+            "lastSynced": now_ts,
+        }
+        updated_fields = ["companyHealth"]
+        cult_applied = False
+        qol_applied = False
+
+        if calibrated_cult is not None:
+            if has_core_scores:
+                patch["scoreCult"] = calibrated_cult
+                updated_fields.append("scoreCult")
+                cult_applied = True
+            else:
+                skipped_unscored_rows.append(
+                    {
+                        "rowIndex": r_idx,
+                        "company": str(row.get("company") or "").strip(),
+                        "role": str(row.get("role") or "").strip(),
+                        "reason": "Row is unscored (missing core P/Q/R scores); wrote companyHealth only.",
+                    }
+                )
+
+        if calibrated_qol is not None:
+            if has_core_scores:
+                if is_primary or is_company_level_call or apply_qol_to_same_company:
+                    patch["qolMod"] = calibrated_qol
+                    updated_fields.append("qolMod")
+                    qol_applied = True
+                else:
+                    qol_skipped_sibling_rows.append(
+                        {
+                            "rowIndex": r_idx,
+                            "company": str(row.get("company") or "").strip(),
+                            "role": str(row.get("role") or "").strip(),
+                            "workMode": str(row.get("workMode") or "").strip(),
+                            "currentQolMod": row.get("qolMod", ""),
+                            "reason": "Sibling row qolMod preserved because workMode may differ; pass apply_qol_to_same_company=True or update explicitly if applicable.",
+                        }
+                    )
+            elif calibrated_cult is None:
+                skipped_unscored_rows.append(
+                    {
+                        "rowIndex": r_idx,
+                        "company": str(row.get("company") or "").strip(),
+                        "role": str(row.get("role") or "").strip(),
+                        "reason": "Row is unscored (missing core P/Q/R scores); wrote companyHealth only.",
+                    }
+                )
+
+        updated_fields.append("lastSynced")
+        patch_records.append(patch)
+
+        summary: dict[str, Any] = {
+            "rowIndex": r_idx,
+            "company": str(row.get("company") or "").strip(),
+            "role": str(row.get("role") or "").strip(),
+            "workMode": str(row.get("workMode") or "").strip(),
+            "updatedFields": updated_fields,
+            "scoreCultUpdated": cult_applied,
+            "qolModUpdated": qol_applied,
+        }
+        if cult_applied or qol_applied:
+            before_prev = _preview_row_score(row)
+            after_prev = _preview_row_score(
+                row,
+                score_cult_override=calibrated_cult if cult_applied else None,
+                qol_mod_override=calibrated_qol if qol_applied else None,
+            )
+            if before_prev is not None:
+                summary["previousScore"] = before_prev["totalScore"]
+                summary["previousTier"] = before_prev["tier"]
+            if after_prev is not None:
+                summary["newScore"] = after_prev["totalScore"]
+                summary["newTier"] = after_prev["tier"]
+        row_summaries.append(summary)
+
+    if len(patch_records) == 1:
+        write_res = await client.save_job(patch_records[0], **sheet_kwargs)
+    else:
+        write_res = await client.batch_upsert_jobs(patch_records, **sheet_kwargs)
+
+    if not write_res.get("ok"):
+        return write_res
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "company": resolved_company or row_summaries[0]["company"],
+        "syncSameCompany": sync_same_company,
+        "updatedCount": len(patch_records),
+        "scoresCalibrated": any(rs["scoreCultUpdated"] or rs["qolModUpdated"] for rs in row_summaries),
+        "updatedRows": row_summaries,
+    }
+    if skipped_unscored_rows:
+        result["skippedUnscoredRows"] = skipped_unscored_rows
+    if qol_skipped_sibling_rows:
+        result["qolSkippedSiblingRows"] = qol_skipped_sibling_rows
+    return result
 
 
 @mcp.tool()
@@ -928,6 +1192,7 @@ async def get_tailoring_context(
         cust_no_from_live = ""
         if isinstance(live_jd, dict) and live_jd.get("ok"):
             cust_no_from_live = str(live_jd.get("custNo") or "").strip()
+        resolved_region = str((matched_record or {}).get("region") or "TW").strip() or "TW"
         try:
             company_research = await research_company_profile(
                 company_name=job_bundle["company"],
@@ -935,7 +1200,9 @@ async def get_tailoring_context(
                 company_url=company_url,
                 cust_no_104=cust_no_from_live,
                 role=job_bundle["role"],
+                region=resolved_region,
                 include_website=True,
+                include_health_check=True,
                 max_subpages=2,
                 browser_manager=_resolve_browser_manager(ctx),
             )
@@ -1235,19 +1502,71 @@ async def save_104_jobs_to_jobstore(
 
 @mcp.prompt()
 def evaluate_job_url(url: str) -> str:
-    """Evaluate a job posting URL against the candidate profile & rubric and save it to Google Sheets."""
+    """Evaluate a job posting URL against the candidate profile & rubric (with employee-perspective company health check) and save it to Google Sheets."""
     return (
         f"Please evaluate this job posting and save it to my Job Application Tracker:\n"
         f"URL: {url}\n\n"
         f"Steps:\n"
         f"1. Call `get_candidate_profile` and `get_scoring_rubric`.\n"
         f"2. Call `fetch_job_posting(url)` and `lookup_job(url)` to see if it's already tracked.\n"
-        f"3. Give me a candid Traditional Chinese breakdown (hidden red flags, salary estimate, interview leverage). "
+        f"3. **Employee-Perspective Company Health Check (員工視角公司體檢):**\n"
+        f"   - Call `research_company(job_url=url, include_website=False, include_health_check=True)` to fetch 104 company profile/welfare and `healthCheckWebQueries`.\n"
+        f"   - Run built-in **Web Search** across the 4 pillars (never fabricate data or bypass login walls/CAPTCHAs): "
+        f"(a) 勞資糾紛與近3年勞動部違法紀錄（勞基法/性平法/就服法）、裁罰/欠薪/爭議新聞；"
+        f"(b) 員工評價（面試趣/GoodJob/比薪水/PTT/Glassdoor 綜合分 vs 全站平均、細項、平均在職年資／流動率訊號）；"
+        f"(c) 工時與實報薪資（日/週均工時、加班頻率、實報薪資樣本與職稱/年份，並與 104 福利表交叉比對「打折看」）；"
+        f"(d) 公司體質（上市櫃/興櫃/母公司背景、成立年份、近期營收/EPS/毛利率或募資與成長趨勢）。\n"
+        f"   - Factor verified findings directly into `scoreCult` (S 欄) and `qolMod` (T 欄), and format the structured 5-section cell text "
+        f"(`🟢/🟡/🔴 [總結]` + `[勞資]` + `[評價]` + `[工時薪資]` + `[體質]`, explicitly noting sample size & former-employee bias) for `company_health` (AJ 欄).\n"
+        f"4. Give me a candid Traditional Chinese breakdown (job fit, hidden red flags, salary estimate, interview leverage, plus the 4-pillar employee-perspective company health check). "
         f"When `apply_analysis` is present and available, factor applicant competition (count/range, seniority/education mix) "
         f"and top competitor skills into `redFlags`, `cvAction`, and `notes`. "
         f"When `recruiterActivity` is present on 104 postings (e.g. recent resume review, candidate replies, active hiring), "
-        f"mention HR responsiveness in `notes` to help prioritize active roles over stale auto-bumped listings.\n"
-        f"4. Call `save_job` with all rubric fields filled (preserving existing `status` if already tracked)."
+        f"mention HR responsiveness in `notes` and `posting_freshness`.\n"
+        f"5. Call `save_job` with all rubric fields filled (including `company_health` for AJ 欄, preserving existing `status` if already tracked). "
+        f"If other rows for the same company already exist in the Sheet, also call `record_company_health_check` with `sync_same_company=True` to keep them in sync."
+    )
+
+
+@mcp.prompt()
+def company_health_check(target: str = "", tier_filter: str = "Tier S, Tier A") -> str:
+    """Run an employee-perspective company due diligence check (labor law, reviews/turnover, hours/comp, fundamentals) and sync to Sheet column AJ."""
+    target_line = (
+        f"Target company / job URL / 104 ID: {target.strip()}\n\n"
+        if target.strip()
+        else (
+            f"Target: Active/Wishlist tracked jobs in Google Sheets matching `{tier_filter}` that still have an empty `companyHealth` (AJ 欄). "
+            f"Group rows by company so each company is researched only ONCE.\n\n"
+        )
+    )
+    return (
+        f"Run an employee-perspective Company Health Check (員工視角公司體檢) and persist findings to Sheet column AJ (`companyHealth` / `公司體檢`):\n\n"
+        f"{target_line}"
+        f"Steps:\n"
+        f"1. Load current Sheet context:\n"
+        f"   - If a specific job URL/ID or company was given, call `lookup_job` or `list_jobs(company=..., include_details=True)` to inspect existing row(s), current `scoreCult` (S), `qolMod` (T), `workMode`, and whether `companyHealth` (AJ) already exists.\n"
+        f"   - If no target was given, call `list_jobs(include_details=True)` and pick top active/Wishlist rows in `{tier_filter}` missing `companyHealth` (group by company; batch up to 5 companies per turn).\n"
+        f"2. For each target company, call `research_company(company_name=..., job_url=..., include_website=False, include_health_check=True)` "
+        f"to retrieve 104 company profile (`capital`, `employees`, `welfare`, `welfareTags`) plus `healthCheckWebQueries` and `healthCheckFramework`.\n"
+        f"3. Use your built-in **Web Search** to verify all 4 employee-perspective pillars (strictly factual — never invent numbers, never bypass login walls/CAPTCHAs; if a source has tiny sample size or no public record, state it clearly):\n"
+        f"   - **勞資糾紛**：近 3 年勞動部違法事業單位紀錄（勞基法、性平法、就業服務法）、裁罰／欠薪／集體爭議／無預警裁員新聞。\n"
+        f"   - **員工評價**：面試趣／GoodJob／比薪水／PTT（Soft_Job, Tech_Job, Salary）／Glassdoor 綜合分數與全站/業內平均對照、關鍵細項（生活平衡、升遷、內部溝通、人才培育）、**平均在職年資（流動率訊號）**。\n"
+        f"   - **工時與薪資**：實際日均/週均工時與加班頻率、實際薪資樣本（標註職稱、年資與資料年份），並與 104 福利表交叉比對是否有明顯落差（哪些福利要打折看）。\n"
+        f"   - **公司體質**：上市櫃／興櫃／母公司或轉投資背景、成立年份、資本額與人數、近期營收／EPS／毛利率／成長率或募資動態（評估穩定度與欠薪風險）。\n"
+        f"4. Present a crisp Traditional Chinese employee-perspective report (一句話結論 → 4 大面向重點 → 一句話總結 → 樣本數與離職者視角偏差提醒), "
+        f"and compare findings against the Sheet's existing `scoreCult` (S 欄) & `qolMod` (T 欄):\n"
+        f"   - If actual culture/turnover/OT/welfare materially contradicts the JD-only estimate, state the recommended calibrated `scoreCult` and/or `qolMod` and why.\n"
+        f"5. Format a compact 5-section cell summary for AJ 欄 (`companyHealth`):\n"
+        f"   ```text\n"
+        f"   🟢/🟡/🔴 [總結] 一句話定位（含樣本量與離職者視角提醒）\n"
+        f"   [勞資] ...\n"
+        f"   [評價] ...\n"
+        f"   [工時薪資] ...\n"
+        f"   [體質] ...\n"
+        f"   ```\n"
+        f"6. Call `record_company_health_check(company_health=..., company=..., job_url=..., sync_same_company=True, score_cult=..., qol_mod=...)` "
+        f"to write AJ 欄 across all rows of the same company and apply calibrated scores (note: if the same company has both Onsite and Hybrid roles, keep `apply_qol_to_same_company=False` unless verified applicable to all rows). "
+        f"Report the updated rows and any before/after Total Score & Tier changes."
     )
 
 
@@ -1327,11 +1646,15 @@ def tailor_for_job(job_url_or_query: str, include_company_research: bool = True)
     """Generate a grounded resume patch and de-AI cover letter for a target job, pausing for approval before saving."""
     research_flag = "True" if include_company_research else "False"
     research_step = (
-        f"2. **Company & Product Research (Official Site + Web Search):** Inspect `companyResearch` returned above "
-        f"(104 company profile + official website business scope/products/tech). If official website info is thin or missing, "
+        f"2. **Company Product Research + Employee Health Check (Official Site + Web Search):** Inspect `companyResearch` returned above "
+        f"(104 company profile/welfare + official website business scope/products/tech + `healthCheckWebQueries`). If official website info is thin or missing, "
         f"call `research_company` with an explicit `company_url` if known AND use your built-in **Google / Web Search** "
         f"(starting with `companyResearch.suggestedWebQueries`) to verify the company's actual business scope, flagship products, "
         f"customer segment, and public engineering/tech stack. Never invent unverified company claims.\n"
+        f"   - **Employee-Perspective Health Check (AJ 欄):** Check `job.companyHealth`. If it is blank (or stale), ALSO run `companyResearch.healthCheckWebQueries` "
+        f"via built-in Web Search across the 4 pillars (勞資違法紀錄、面試趣/GoodJob/PTT 評價與平均年資、實報工時薪資 vs 104 福利表落差、公司財報/營收/母公司體質; "
+        f"note sample size & former-employee bias; never bypass login walls/CAPTCHAs). Surface any deal-breaking red flags BEFORE drafting, "
+        f"and save the 5-section summary to Sheet column AJ via `record_company_health_check(..., sync_same_company=True)` (calibrating `score_cult`/`qol_mod` if findings materially differ from JD-only scores).\n"
         f"3. Check `candidateContext.missingLocalFiles`. If `shared/evidence_bank.md` or `shared/cover_letter_voice.md` "
         f"is missing, note it briefly and continue using the available context (never fabricate missing project facts).\n"
         f"4. Produce TWO outputs for my review BEFORE saving anything:\n"

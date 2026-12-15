@@ -44,6 +44,8 @@ class TestMCPServer(unittest.TestCase):
             "save_job",
             "batch_upsert_jobs",
             "batch_update_status",
+            "research_company",
+            "record_company_health_check",
             "get_tailoring_context",
             "save_confirmed_evidence",
             "save_tailoring_draft",
@@ -60,6 +62,7 @@ class TestMCPServer(unittest.TestCase):
 
         prompt_names = {p.name for p in server.mcp._prompt_manager.list_prompts()}
         self.assertIn("evaluate_job_url", prompt_names)
+        self.assertIn("company_health_check", prompt_names)
         self.assertIn("score_unscored_jobs", prompt_names)
         self.assertIn("discover_and_score_jobs", prompt_names)
         self.assertIn("interview_resume_evidence", prompt_names)
@@ -166,10 +169,17 @@ class TestMCPServer(unittest.TestCase):
             {
                 "company": "TestCo",
                 "role": "AI Engineer",
+                "status": "Declined",
                 "postingFreshness": "2026-12-10｜2 天內聯絡過求職者｜徵才行為活躍",
+                "companyHealth": "🟢 [總結] 穩定且口碑良好",
             }
         )
+        self.assertEqual(with_freshness["status"], "Declined")
         self.assertEqual(with_freshness["postingFreshness"], "2026-12-10｜2 天內聯絡過求職者｜徵才行為活躍")
+        self.assertEqual(with_freshness["companyHealth"], "🟢 [總結] 穩定且口碑良好")
+        self.assertIn("Declined", server.VALID_STATUSES)
+        self.assertIn("declined", server.tailoring._INACTIVE_STATUSES if hasattr(server, "tailoring") else __import__("tailoring")._INACTIVE_STATUSES)
+        self.assertIn("Declined", __import__("job_applier").BLOCKED_EXISTING_STATUSES)
 
         with self.assertRaises(ValueError):
             server._sanitize_record({"status": "InvalidStatus"})

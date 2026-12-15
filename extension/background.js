@@ -205,6 +205,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "BUILD_HEALTH_CHECK_PROMPT") {
+    try {
+      const prompt = buildCompanyHealthPrompt(msg.payload || {});
+      sendResponse({ ok: true, prompt });
+    } catch (err) {
+      sendResponse({ ok: false, error: err.message });
+    }
+    return true;
+  }
+
   if (msg.type === "LIST_JOBS") {
     getConfig()
       .then((cfg) => {
@@ -510,8 +520,14 @@ async function buildManualPrompt(scraped) {
 
 ---
 ### Output Instructions
-1. **Deep-Dive Analysis (Traditional Chinese):** First, give me a candid breakdown of this role—highlight hidden red flags, interview focus areas, realistic salary negotiation leverage, and whether it's worth applying.
-2. **Structured JSON (Required at the very end):** After your analysis, output a single valid \`\`\`json code block containing **exact** keys matching the schema below so I can paste it into my tracker:
+1. **Deep-Dive Role Fit Analysis (Traditional Chinese):** First, give me a candid breakdown of this role—highlight hidden red flags, interview focus areas, realistic salary negotiation leverage, and whether it's worth applying.
+2. **Employee-Perspective Company Health Check (員工視角公司體檢 — 請開啟網頁搜尋查證):** Next, evaluate the company from an employee's perspective across 4 pillars (strictly factual—never fabricate numbers; if sample size is small or no public record exists, state it explicitly and note former-employee review bias):
+   - **勞資糾紛**：近 3 年勞動部違法事業單位紀錄（勞基法、性平法、就業服務法），以及裁罰、欠薪、無預警資遣或集體爭議新聞。
+   - **員工評價與流動率**：面試趣、GoodJob、比薪水、PTT（Soft_Job / Tech_Job / Salary）或 Glassdoor 綜合分數（對照業內／全站平均）、關鍵細項（生活平衡、升遷、內部溝通、人才培育）與**平均在職年資**（流動率訊號）。
+   - **工時與薪資實況**：日／週平均工時、加班頻率、實際薪資樣本（標註職稱、年資與年份），並對照上方 JD 福利表指出哪些福利需要「打折看」。
+   - **公司體質（影響福利穩定度）**：上市櫃／興櫃／母公司或轉投資背景、成立年份、近期營收、EPS、毛利率、成長趨勢或募資／裁員新聞。
+   - **一句話總結 ＋ 樣本偏差提醒**：並將實查結果直接反映在下方 JSON 的 \`scoreCult\`（工程文化與團隊體質）與 \`qolMod\`（加班／福利實況）評分中。
+3. **Structured JSON (Required at the very end):** After your analysis, output a single valid \`\`\`json code block containing **exact** keys matching the schema below so I can paste it into my tracker in one click:
 
 \`\`\`json
 {
@@ -530,15 +546,67 @@ async function buildManualPrompt(scraped) {
   "scoreCult": 3,
   "qolMod": 0,
   "jdSummary": "Concise Traditional Chinese summary of the role and core responsibilities",
-  "notes": "嚴格按照以下三段式精簡繁體中文格式輸出（可換行）：\n[結論] 一句話投遞建議（主力目標 / 練手感 / 探測職等 / 跳過）與核心定位判斷。\n[隱藏紅旗] 條列 1–3 項關鍵職涯、薪資帶或工作內容風險。\n[亮點與破局] 核心優勢、薪資預估理由，以及面試或談薪的破局策略。"
+  "notes": "嚴格按照以下三段式精簡繁體中文格式輸出（可換行）：\\n[結論] 一句話投遞建議（主力目標 / 練手感 / 探測職等 / 跳過）與核心定位判斷。\\n[隱藏紅旗] 條列 1–3 項關鍵職涯、薪資帶或工作內容風險。\\n[亮點與破局] 核心優勢、薪資預估理由，以及面試或談薪的破局策略。",
+  "companyHealth": "🟢/🟡/🔴 [總結] 一句話定位（含樣本量與離職者視角提醒）\\n[勞資] 近3年勞動法令違規與裁罰/欠薪/爭議結果\\n[評價] 綜合分數（對照全站）、細項重點與平均在職年資（流動率訊號）\\n[工時薪資] 日/週均工時、加班頻率、實報薪資樣本與福利表落差\\n[體質] 上市櫃/興櫃/母公司背景、成立年份、近期營收/EPS/成長動能"
 }
 \`\`\`
 
 Rules for the JSON block:
 - \`workMode\` must be strictly one of: \`"Onsite"\`, \`"Hybrid"\`, or \`"Remote"\`.
-- \`scoreComp\`, \`scoreTech\`, \`scoreLoc\`, \`scoreCult\` must be integers from 1 to 5.
-- \`qolMod\` must be an integer from -2 to 2.
-- All 16 keys are required; do not add comments inside the JSON block.`;
+- \`scoreComp\`, \`scoreTech\`, \`scoreLoc\`, \`scoreCult\` must be integers from 1 to 5 (factor verified company health check findings into \`scoreCult\`).
+- \`qolMod\` must be an integer from -2 to 2 (factor verified OT/welfare findings into \`qolMod\`).
+- \`companyHealth\` traffic light: \`🟢\` 體質與口碑俱佳；\`🟡\` 合法穩定但有明顯短板或樣本有限；\`🔴\` 重大勞資違法／欠薪裁員或高壓毒文化紅旗。
+- All 17 keys are required; do not add comments inside the JSON block.`;
+}
+
+function buildCompanyHealthPrompt(payload = {}) {
+  const company = String(payload.company || "").trim();
+  const role = String(payload.role || "").trim();
+  const location = String(payload.location || "").trim();
+  const workMode = String(payload.workMode || "").trim();
+  const rawSalary = String(payload.rawSalary || "").trim();
+  const currentScoreCult =
+    payload.scoreCult !== undefined && payload.scoreCult !== null
+      ? String(payload.scoreCult)
+      : "";
+  const currentQolMod =
+    payload.qolMod !== undefined && payload.qolMod !== null
+      ? String(payload.qolMod)
+      : "";
+  const jdExcerpt = String(payload.jdText || "").trim().slice(0, 1800);
+
+  return `請幫我針對以下公司做「員工視角公司體檢」（請開啟網頁搜尋查證，嚴禁捏造數字；查無公開紀錄或樣本偏小請直接標明，並提醒評價可能偏向離職者視角）：
+
+- 公司：${company || "(未提供)"}
+- 職稱：${role || "(未提供)"}
+- 地點 / 型態：${location || "(未提供)"}${workMode ? ` (${workMode})` : ""}
+- 職缺薪資欄位：${rawSalary || "未提供"}
+- 目前 Sheet 預估分數：scoreCult=${currentScoreCult || "3"}（純工程文化 1–5）、qolMod=${currentQolMod || "0"}（QoL -2~+2，含 Hybrid/Remote +1、優於勞基法特休 +1、硬體差/常態加班 -1）
+${jdExcerpt ? `\n職缺與福利摘錄（供交叉比對「福利表 vs 員工實報」落差）：\n${jdExcerpt}\n` : ""}
+---
+### 查核四大面向（請先用繁體中文給完整白話分析）
+1. **勞資糾紛**：近 3 年勞動部違法事業單位紀錄（勞基法、性平法、就業服務法），以及裁罰、欠薪、無預警資遣或集體爭議新聞。
+2. **員工評價與流動率**：面試趣、GoodJob、比薪水、PTT（Soft_Job / Tech_Job / Salary）或 Glassdoor 綜合分數（對照業內／全站平均）、核心細項（生活平衡、升遷、內部溝通、人才培育）與**平均在職年資**（流動率訊號）。
+3. **工時與薪資實況**：日／週平均工時、加班頻率、實際薪資樣本（標註職稱、年資與年份），並對照上方福利表指出哪些福利需要「打折看」。
+4. **公司體質（福利穩定度）**：上市櫃／興櫃／母公司或轉投資背景、成立年份、近期營收、EPS、毛利率、成長率或募資／裁員新聞。
+5. **一句話總結 ＋ 樣本偏差提醒**：例如「合法、穩定、不加班，但員工不快樂」，並明確列出樣本數與偏向離職者視角的提醒。
+
+---
+### 結構化 JSON（請附在回覆最末，供一鍵貼回 Job Tracker）
+請在回覆最後輸出**單一**有效 \`\`\`json 區塊：
+
+\`\`\`json
+{
+  "companyHealth": "🟢/🟡/🔴 [總結] 一句話定位（含樣本量與離職者視角提醒）\\n[勞資] 近3年勞動法令違規與裁罰/欠薪/爭議結果\\n[評價] 綜合分數（對照全站）、細項重點與平均在職年資（流動率訊號）\\n[工時薪資] 日/週均工時、加班頻率、實報薪資樣本與福利表落差\\n[體質] 上市櫃/興櫃/母公司背景、成立年份、近期營收/EPS/成長動能",
+  "scoreCult": 3,
+  "qolMod": 0
+}
+\`\`\`
+
+規則：
+- 燈號標準：\`🟢\` 體質與口碑俱佳；\`🟡\` 合法穩定但有明顯短板或樣本有限；\`🔴\` 重大勞資違法／欠薪裁員或高壓毒文化紅旗。
+- \`scoreCult\`（1–5 整數）與 \`qolMod\`（-2 到 2 整數）：若實查結果與目前預估分數有明顯落差請給校準後數值；若不需調整請保留原分數或填 \`null\`。
+- 不要在 JSON 區塊內寫註解。`;
 }
 
 async function scoreWithGemini(scraped) {

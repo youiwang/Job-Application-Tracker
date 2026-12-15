@@ -2,7 +2,7 @@ const SHEET_NAME = "Applications";
 const SECRET_TOKEN =
   PropertiesService.getScriptProperties().getProperty("SECRET_TOKEN");
 
-// Column mapping (1-indexed, matching your Applications tab: A=1, B=2, C=3 ... AI=35)
+// Column mapping (1-indexed, matching your Applications tab: A=1, B=2, C=3 ... AJ=36)
 const COLS = {
   tier: 1, // A (formula - do not overwrite)
   totalScore: 2, // B (formula - do not overwrite)
@@ -39,8 +39,9 @@ const COLS = {
   lastSynced: 33, // AG: 最後同步時間
   coverLetter: 34, // AH: Cover Letter (optional)
   postingFreshness: 35, // AI: 更新/活躍度 (optional reference)
+  companyHealth: 36, // AJ: 公司體檢 (optional employee-perspective due diligence)
 };
-const MAX_TRACKED_COLS = COLS.postingFreshness;
+const MAX_TRACKED_COLS = COLS.companyHealth;
 
 function normalizeUrl(url) {
   if (!url) return "";
@@ -182,6 +183,7 @@ function doGet(e) {
           entry.lastSynced = row[COLS.lastSynced - 1] || "";
           entry.coverLetter = String(row[COLS.coverLetter - 1] || "").trim();
           entry.postingFreshness = String(row[COLS.postingFreshness - 1] || "").trim();
+          entry.companyHealth = String(row[COLS.companyHealth - 1] || "").trim();
         }
         jobs.push(entry);
       }
@@ -229,7 +231,7 @@ function doGet(e) {
   }
 }
 
-// Sort data rows (row 4 onward) by Active first / Inactive (Rejected, Ghosted, Closed) at bottom,
+// Sort data rows (row 4 onward) by Active first / Inactive (Declined, Rejected, Ghosted, Closed) at bottom,
 // then Tier (S -> A -> B -> C), then Total Score descending.
 // Returns the updated row index of trackedRow (if provided).
 function sortApplicationsSheet(sheet, trackedRow) {
@@ -261,6 +263,7 @@ function sortApplicationsSheet(sheet, trackedRow) {
   };
   const INACTIVE_STATUSES = {
     closed: true,
+    declined: true,
     rejected: true,
     ghosted: true,
   };
@@ -327,7 +330,40 @@ function sortApplicationsMenu() {
   }
   sortApplicationsSheet(sheet);
   ss.toast(
-    `✅ 已將「${sheet.getName()}」依 Tier (S → A → B → C) 與總分由高到低完成排序（Closed / Rejected / Ghosted 已移至最底）！`,
+    `✅ 已將「${sheet.getName()}」依 Tier (S → A → B → C) 與總分由高到低完成排序（Declined / Closed / Rejected / Ghosted 已移至最底）！`,
+    "Job Tracker",
+  );
+}
+
+const VALID_STATUS_VALUES = [
+  "Wishlist",
+  "Applied",
+  "OA/Take-home",
+  "1st Round",
+  "2nd Round",
+  "Final Round",
+  "Offer",
+  "Declined",
+  "Rejected",
+  "Ghosted",
+  "Closed",
+];
+
+function updateStatusValidation() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = getActiveOrDefaultSheet(ss);
+  if (!sheet) {
+    SpreadsheetApp.getUi().alert(`找不到工作表 "${SHEET_NAME}"`);
+    return;
+  }
+  const numRows = Math.max(sheet.getMaxRows() - 3, 1);
+  const rule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(VALID_STATUS_VALUES, true)
+    .build();
+  sheet.getRange(4, COLS.status, numRows, 1).setDataValidation(rule);
+  SpreadsheetApp.flush();
+  ss.toast(
+    `✅ 已更新「${sheet.getName()}」C 欄狀態下拉選單（已包含 Declined）！`,
     "Job Tracker",
   );
 }
@@ -391,6 +427,20 @@ function ensurePostingFreshnessColumn(sheet) {
   }
 }
 
+function ensureCompanyHealthColumn(sheet) {
+  ensurePostingFreshnessColumn(sheet);
+  if (sheet.getMaxColumns() < COLS.companyHealth) {
+    sheet.insertColumnsAfter(
+      sheet.getMaxColumns(),
+      COLS.companyHealth - sheet.getMaxColumns(),
+    );
+  }
+  const headerCell = sheet.getRange(3, COLS.companyHealth);
+  if (!String(headerCell.getValue() || "").trim()) {
+    headerCell.setValue("公司體檢");
+  }
+}
+
 function buildRowLookupMaps(sheet) {
   const lastRow = sheet.getLastRow();
   const byUrl = {};
@@ -427,6 +477,13 @@ function handleBatchUpsert(sheet, records) {
     return { ok: true, inserted: 0, updated: 0, errors: [] };
   }
 
+  const hasCompanyHealthPayload = records.some(
+    (r) =>
+      r &&
+      r.companyHealth !== undefined &&
+      r.companyHealth !== null &&
+      String(r.companyHealth).trim() !== "",
+  );
   const hasPostingFreshnessPayload = records.some(
     (r) =>
       r &&
@@ -437,7 +494,9 @@ function handleBatchUpsert(sheet, records) {
   const hasCoverLetterPayload = records.some(
     (r) => r && r.coverLetter !== undefined && r.coverLetter !== null,
   );
-  if (hasPostingFreshnessPayload) {
+  if (hasCompanyHealthPayload) {
+    ensureCompanyHealthColumn(sheet);
+  } else if (hasPostingFreshnessPayload) {
     ensurePostingFreshnessColumn(sheet);
   } else if (hasCoverLetterPayload) {
     ensureCoverLetterColumn(sheet);
@@ -499,7 +558,7 @@ function handleBatchUpsert(sheet, records) {
       ? sheet.getRange(targetRow, 1, 1, sheetColCount).getValues()[0]
       : new Array(sheetColCount).fill("");
 
-    const mergedRow = existingRowValues.slice(2, sheetColCount); // Columns C (3) to AI (35)
+    const mergedRow = existingRowValues.slice(2, sheetColCount); // Columns C (3) to AJ (36)
     const pendingCells = [];
 
     for (const [key, colIdx] of Object.entries(COLS)) {
@@ -812,6 +871,12 @@ function doPost(e) {
     }
 
     if (
+      record.companyHealth !== undefined &&
+      record.companyHealth !== null &&
+      String(record.companyHealth).trim() !== ""
+    ) {
+      ensureCompanyHealthColumn(sheet);
+    } else if (
       record.postingFreshness !== undefined &&
       record.postingFreshness !== null &&
       String(record.postingFreshness).trim() !== ""
@@ -824,8 +889,10 @@ function doPost(e) {
     sanitizeVisa(record);
 
     // Write only provided fields; never overwrite Tier (A) or Total Score (B) formulas
+    const maxCols = sheet.getMaxColumns();
     for (const [key, colIdx] of Object.entries(COLS)) {
       if (key === "tier" || key === "totalScore") continue;
+      if (colIdx > maxCols) continue;
       if (record[key] !== undefined && record[key] !== null) {
         try {
           sheet.getRange(targetRow, colIdx).setValue(record[key]);
@@ -959,6 +1026,7 @@ function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu("Job Tracker")
     .addItem("🔃 立即依 Tier / 總分排序", "sortApplicationsMenu")
+    .addItem("🔄 更新狀態下拉選單 (含 Declined)", "updateStatusValidation")
     .addSeparator()
     .addItem("📤 匯出批次重算 Prompt", "showBatchExportDialog")
     .addItem("📥 貼回批次重算 JSON", "showBatchImportDialog")
@@ -1001,6 +1069,9 @@ function buildBatchRescorePrompt() {
       notes: String(row[COLS.notes - 1] || "")
         .trim()
         .slice(0, 300),
+      companyHealth: String(row[COLS.companyHealth - 1] || "")
+        .trim()
+        .slice(0, 400),
     });
   }
 

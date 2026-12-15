@@ -39,7 +39,7 @@ _TIER_RANK = {
     "tier c": 1,
 }
 
-_INACTIVE_STATUSES = {"closed", "rejected", "ghosted"}
+_INACTIVE_STATUSES = {"closed", "declined", "rejected", "ghosted"}
 
 _ENTRY_HEADING_RE = re.compile(r"^###\s+\[[^\]]+\]\s+(.+?)\s*$", re.MULTILINE)
 
@@ -607,5 +607,6 @@ def extract_tracked_job_fields(record: dict[str, Any]) -> dict[str, Any]:
         "coverLetter": str(record.get("coverLetter") or "").strip(),
         "jdSummary": str(record.get("jdSummary") or "").strip(),
         "notes": str(record.get("notes") or "").strip(),
+        "companyHealth": str(record.get("companyHealth") or "").strip(),
         "link": str(record.get("link") or "").strip(),
     }

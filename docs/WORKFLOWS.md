@@ -17,7 +17,7 @@ This guide covers the complete **5-stage job-search pipeline** and every way you
 | :--- | :--- | :--- | :--- |
 | **1. Find Jobs** | Run `find_jobs` or `discover_and_score_jobs` across 104, Greenhouse, Workday, Google, Yourator, Cake (auto-deduped against Sheet) | Browse job boards normally; star 104 jobs with `☆ 儲存` and collect in `JobStore?status=notApply` | Paste links manually |
 | **2. Fit Check & Tier Scoring** | **Single:** `evaluate_job_url`<br>**Batch:** `score_unscored_jobs` or `discover_and_score_jobs` (writes via `batch_upsert_jobs`) | **Single:** `+ Track Job` → `📋 Manual` (copy/paste prompt), `🤖 MCP` (queue unscored), or `✨ API` (Gemini)<br>**Batch:** 104 `JobStore` → `⚡ Batch Sync` (chunked Manual) or `🤖 MCP Sync` (queue unscored) | `Job Tracker` → `📤 匯出批次重算 Prompt` + `📥 貼回批次重算 JSON` (rescore existing rows after rubric changes) |
-| **3. Tailor Resume & Cover Letter** | **Evidence Prep:** `interview_resume_evidence` → `save_confirmed_evidence`<br>**Single:** `tailor_for_job` → approve → `save_tailoring_draft` + `record_tailoring_result`<br>**Batch:** Filter Sheet `Wishlist` Tier S/A with empty `coverLetter` → review table → batch `record_tailoring_result` | Edit `cvVersion` (Col `Y`) / `coverLetter` (Col `AH`) in Sheet directly, or click `🔄 重讀` inside the 104 apply modal after MCP saves | View/edit Col `Y` (`履歷版本`) and Col `AH` (`Cover Letter`) |
+| **3. Research, Health Check & Tailor** | **Health Check:** `company_health_check` → 4-pillar employee due diligence → `record_company_health_check` (writes Col `AJ`, auto-syncs same-company rows & calibrates `scoreCult`/`qolMod`)<br>**Evidence Prep:** `interview_resume_evidence` → `save_confirmed_evidence`<br>**Single:** `tailor_for_job` → approve → `save_tailoring_draft` + `record_tailoring_result`<br>**Batch:** Filter Sheet `Wishlist` Tier S/A with empty `coverLetter` → review table → batch `record_tailoring_result` | View/edit `公司體檢` (Col `AJ`) inside the `+ Track Job` drawer, edit `cvVersion` (Col `Y`) / `coverLetter` (Col `AH`) in Sheet directly, or click `🔄 重讀` inside the 104 apply modal after MCP saves | View/edit Col `Y` (`履歷版本`), Col `AH` (`Cover Letter`), and Col `AJ` (`公司體檢`) |
 | **4. Apply (HITL)** | Click returned `https://www.104.com.tw/job/<id>?apply-form` links (or use `drafts/*.md` for non-104 boards) | **104 Modal:** Check amber `📄 Sheet 指定履歷` badge → switch `選擇履歷` → click `✨ 填入客製自薦信` → verify `X/2000` counter → manually click `確認送出` | Open link from Col `W` |
 | **5. Log Result & Maintain** | `batch_update_status` or `save_job` | **Auto:** 104 post-submit `markApplied` syncs `Status` (`C`), `CV version` (`Y`), `Applied date` (`Z`), and final `Cover Letter` (`AH`) (with 10s 1-click fallback)<br>**Batch:** `JobStore?status=apply` (`✅ Sync Applied`) & `status=off` (`🧹 Sync Closed`)<br>**Closed single 104 page:** Red `🚫 一鍵標記 Closed` button | `🔃 立即依 Tier / 總分排序` & `Skill Gap 統計` tab |
 
@@ -172,7 +172,7 @@ You can choose your preferred mode on every run (or set `JOB_TRACKER_APPLY_DEFAU
 - **Sync closed 104 listings:**
   - Batch: Open `https://pda.104.com.tw/work/JobStore?status=off` → click **🧹 Sync Closed**.
   - Single page: Visiting any closed tracked 104 job page shows a red **🚫 職缺已關閉 — 一鍵標記 Closed** button.
-- **Auto-sorting:** Every write automatically sorts active rows by `Tier (S → A → B → C)` and `Total Score` descending, sinking `Closed` / `Rejected` / `Ghosted` rows to the bottom.
+- **Auto-sorting:** Every write automatically sorts active rows by `Tier (S → A → B → C)` and `Total Score` descending, sinking `Declined` / `Closed` / `Rejected` / `Ghosted` rows to the bottom.
 
 ---
 
@@ -197,9 +197,17 @@ Use these directly in Antigravity, Claude Desktop, Claude Code, or Cursor with t
 請用 job-tracker MCP 幫我評分 Google Sheet 中所有尚未評分 (unscored) 的 Wishlist 職缺：呼叫 list_jobs(unscored_only=True) 與 fetch_job_postings_batch 抓取完整 JD，依我的 profile 與 rubric 評分並用 batch_upsert_jobs 批次寫回，最後整理 Tier S / A 清單。
 ```
 
-### 3. Evaluate a Single Job URL
+### 3. Evaluate a Single Job URL (With Employee-Perspective Health Check)
 ```text
-請用 job-tracker MCP 評估並更新這個職缺：<貼上職缺 URL>
+請用 job-tracker MCP 評估並更新這個職缺（含員工視角公司體檢，寫入 AJ 欄並同步同公司職缺）：<貼上職缺 URL>
+```
+
+### 3.5. Employee-Perspective Company Health Check (`company_health_check` — Tier S / A or Pre-Interview Due Diligence)
+```text
+請用 job-tracker MCP 的 company_health_check 流程，幫我針對 <公司名稱 / 職缺 URL，或留空針對 Sheet 中尚未體檢的 Tier S / A 職缺> 做「員工視角公司體檢」：
+1. 呼叫 research_company(..., include_health_check=True) 取得 104 公司簡介、福利表與 4 大面向查核查詢；
+2. 搭配內建 Web Search 查核：(a) 近 3 年勞動部違法紀錄與勞資爭議新聞、(b) 面試趣/GoodJob/PTT/Glassdoor 綜合評價與平均在職年資（流動率訊號）、(c) 實際工時/加班與實報薪資 vs 104 福利表落差、(d) 上市櫃/興櫃/母公司與營收 EPS 財報體質（誠實註明樣本數與離職者視角偏差）；
+3. 產出完整繁體中文體檢報告，並整理為五段式精簡摘要呼叫 record_company_health_check 寫入 Google Sheet AJ 欄（自動同步同公司所有職缺；若與原本僅憑 JD 預估的 scoreCult / qolMod 有明顯落差則一併校準）。
 ```
 
 ### 4. Build Confirmed Evidence Bank (One-Time / Periodic Interview)
@@ -234,5 +242,5 @@ Use these directly in Antigravity, Claude Desktop, Claude Code, or Cursor with t
 
 ### 8. Batch Status Update via MCP
 ```text
-請用 job-tracker MCP 的 batch_update_status，將以下職缺狀態更新為 Rejected / Closed：<列出公司與職稱或連結>
+請用 job-tracker MCP 的 batch_update_status，將以下職缺狀態更新為 Declined / Rejected / Closed：<列出公司與職稱或連結>
 ```

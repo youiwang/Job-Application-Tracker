@@ -8,13 +8,13 @@ This guide covers full installation and configuration for all three components: 
 
 ## 1. Google Sheet Schema & Apps Script Backend
 
-Create a Google Sheet with a tab named **`Applications`**. Starting at **row 4**, use the following 34 columns (`A`–`AH`):
+Create a Google Sheet with a tab named **`Applications`**. Starting at **row 4**, use the following 36 columns (`A`–`AJ`, with `AH`–`AJ` auto-created on demand by `code.gs`):
 
 | Column | Field                        | Notes                                                                                                             |
 | -----: | ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 |      A | Tier                         | Formula; never written by extension/MCP                                                                           |
 |      B | Total score                  | Formula; never written by extension/MCP                                                                           |
-|      C | Status                       | `Wishlist`, `Applied`, `OA/Take-home`, `1st Round`, `2nd Round`, `Final Round`, `Offer`, `Rejected`, `Ghosted`, or `Closed` |
+|      C | Status                       | `Wishlist`, `Applied`, `OA/Take-home`, `1st Round`, `2nd Round`, `Final Round`, `Offer`, `Declined`, `Rejected`, `Ghosted`, or `Closed` |
 |      D | Source                       | 104, Google Careers, Workday, Greenhouse, LinkedIn, Yourator, Cake, or custom board                               |
 |      E | Link                         | Canonical job URL                                                                                                 |
 |      F | Company                      |                                                                                                                   |
@@ -46,6 +46,8 @@ Create a Google Sheet with a tab named **`Applications`**. Starting at **row 4**
 |     AF | Outcome reason               |                                                                                                                   |
 |     AG | Last synced                  |                                                                                                                   |
 |     AH | Cover Letter                 | Optional; auto-created by `code.gs` for tailored cover letters & 104 apply-modal autofill                         |
+|     AI | Posting freshness (`更新/活躍度`) | Optional; auto-created by `code.gs` for job update date & 104 recruiter activity signals                          |
+|     AJ | Company health (`公司體檢`)  | Optional; auto-created by `code.gs` for 5-section employee-perspective due diligence (`🟢/🟡/🔴`)                 |
 
 ### Deploy `apps-script/code.gs`
 
@@ -183,21 +185,22 @@ Copy [`mcp/mcp_config.example.json`](../mcp/mcp_config.example.json) into your c
 
 ### MCP Surface Reference
 
-- **Tools (21):**
+- **Tools (28):**
   - *Profile Sync:* `get_candidate_docs`, `sync_candidate_profile`
   - *Discovery:* `get_search_config`, `find_jobs` (supports `updated_within_days`, `sort_by="date"|"relevance"|"activity"`, `prioritize_active_recruiters`)
   - *Fetch & Fit Check:* `get_candidate_profile`, `get_scoring_rubric`, `compute_score_preview`, `fetch_job_posting`, `fetch_job_postings_batch`
-  - *Company Research & Tailoring:* `research_company`, `get_tailoring_context`, `save_confirmed_evidence`, `save_tailoring_draft`, `record_tailoring_result`
+  - *Company Research, Health Check & Tailoring:* `research_company`, `record_company_health_check`, `get_tailoring_context`, `save_confirmed_evidence`, `save_tailoring_draft`, `record_tailoring_result`
+  - *Apply & 104 JobStore:* `mark_job_applied`, `apply_to_job`, `apply_to_jobs_batch`, `save_104_jobs_to_jobstore`
   - *Google Sheets Sync:* `list_jobs`, `lookup_job`, `save_job`, `batch_upsert_jobs`, `batch_update_status`
-  - *Playwright Browser:* `get_browser_status`, `clear_browser_cooldown`
+  - *Playwright Browser:* `get_browser_status`, `clear_browser_cooldown`, `warmup_browser`, `set_browser_mode`
 - **Resources (5):** `tracker://profile`, `tracker://rubric`, `tracker://search`, `tracker://cover-letter-voice`, `tracker://evidence-bank`
-- **Prompts (6):** `sync_resume_to_profile`, `discover_and_score_jobs`, `evaluate_job_url`, `score_unscored_jobs`, `interview_resume_evidence`, `tailor_for_job`
+- **Prompts (8):** `sync_resume_to_profile`, `discover_and_score_jobs`, `evaluate_job_url`, `score_unscored_jobs`, `company_health_check`, `interview_resume_evidence`, `tailor_for_job`, `apply_jobs`
 
 ---
 
 ## 5. Running Offline Tests
 
-All 60 MCP unit tests run completely offline using `httpx.MockTransport` and mocked Playwright contexts:
+All 77 MCP unit tests run completely offline using `httpx.MockTransport` and mocked Playwright contexts:
 
 ```powershell
 uv run --directory mcp python -m unittest discover -s mcp -p "test_*.py" -v
