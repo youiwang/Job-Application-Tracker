@@ -2098,6 +2098,7 @@ function injectButton(labelText, isSaved, customBg, customOnClick) {
     btn.textContent = labelText;
     btn.style.background = bg;
     btn.onclick = customOnClick || (() => openDrawer());
+    syncDeclineButton(currentRecord, Boolean(customOnClick));
     return btn;
   }
 
@@ -2155,7 +2156,233 @@ function injectButton(labelText, isSaved, customBg, customOnClick) {
     });
     document.body.appendChild(btn);
   }
+  syncDeclineButton(currentRecord, Boolean(customOnClick));
   return btn;
+}
+
+function removeDeclineButton() {
+  const el = document.getElementById("jts-decline-btn");
+  if (el) el.remove();
+}
+
+function syncDeclineButton(record, suppress = false) {
+  const status = String(record?.status || "").trim();
+  const shouldHide =
+    suppress ||
+    is104ClosedPage() ||
+    isYouratorClosedPage() ||
+    status === "Declined" ||
+    status === "Closed";
+
+  if (shouldHide) {
+    removeDeclineButton();
+    return null;
+  }
+
+  const triggerBtn = document.getElementById("jts-trigger-btn");
+  if (!triggerBtn || !triggerBtn.isConnected) {
+    removeDeclineButton();
+    return null;
+  }
+
+  let btn = document.getElementById("jts-decline-btn");
+  if (!btn) {
+    btn = document.createElement("button");
+    btn.id = "jts-decline-btn";
+    btn.type = "button";
+    btn.textContent = "🚫 Decline";
+    btn.title = "一鍵標記為 Declined（不投遞 / 婉拒）並沉底排序";
+    Object.assign(btn.style, {
+      marginLeft: "6px",
+      padding: "6px 12px",
+      borderRadius: "6px",
+      border: "1px solid #fca5a5",
+      background: "#fef2f2",
+      color: "#b91c1c",
+      fontWeight: "600",
+      fontSize: "13px",
+      cursor: "pointer",
+      boxShadow: "0 1px 4px rgba(0,0,0,0.08)",
+      whiteSpace: "nowrap",
+    });
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      quickDeclineCurrentJob(btn);
+    };
+
+    const isFixedTrigger = triggerBtn.style.position === "fixed";
+    const isYouratorStack =
+      isYouratorJobPage() &&
+      triggerBtn.parentElement?.classList?.contains("buttons");
+
+    if (isYouratorStack) {
+      Object.assign(btn.style, {
+        marginLeft: "0",
+        marginTop: "6px",
+        width: "100%",
+        padding: "8px 14px",
+        fontSize: "13px",
+        lineHeight: "1.4",
+      });
+      triggerBtn.insertAdjacentElement("afterend", btn);
+    } else if (isFixedTrigger) {
+      Object.assign(btn.style, {
+        position: "fixed",
+        marginLeft: "0",
+        bottom: isGreenhousePage() || isLinkedInPage() ? "126px" : "66px",
+        right: "24px",
+        zIndex: "99999",
+      });
+      document.body.appendChild(btn);
+    } else {
+      triggerBtn.insertAdjacentElement("afterend", btn);
+    }
+  }
+  return btn;
+}
+
+async function restoreJobStatusAfterDecline(rowIndex, prevStatus) {
+  if (!rowIndex) return;
+  const targetStatus = prevStatus || "Wishlist";
+  const res = await sendRuntimeMessage({
+    type: "SAVE_JOB",
+    record: {
+      rowIndex,
+      status: targetStatus,
+      lastSynced: new Date().toLocaleString("zh-TW", { hour12: false }),
+    },
+  });
+  if (res?.ok) {
+    currentRecord = {
+      ...(currentRecord || {}),
+      status: targetStatus,
+      rowIndex: res.rowIndex || rowIndex,
+      tier: res.tier ?? currentRecord?.tier,
+      totalScore: res.totalScore ?? currentRecord?.totalScore,
+    };
+    updateTriggerButtonFromRecord(currentRecord);
+    const drawer = document.getElementById("jts-drawer");
+    if (drawer && drawer.style.display !== "none" && scrapedCache) {
+      renderDrawerForm(drawer);
+    }
+    showJtsToast({
+      id: "decline-action",
+      variant: "success",
+      message: `↩️ 已復原狀態為 ${targetStatus}（第 ${currentRecord.rowIndex} 列）`,
+      durationMs: 5000,
+    });
+  } else {
+    showJtsToast({
+      id: "decline-action",
+      variant: "error",
+      message: `⚠️ 復原失敗：${(res?.error || "未知錯誤").slice(0, 80)}`,
+      durationMs: 7000,
+    });
+  }
+}
+
+async function quickDeclineCurrentJob(sourceBtn) {
+  const prevStatus = String(currentRecord?.status || "Wishlist").trim() || "Wishlist";
+  const origText = sourceBtn ? sourceBtn.textContent : "";
+  if (sourceBtn) {
+    sourceBtn.disabled = true;
+    sourceBtn.textContent = "⏳ 標記 Declined...";
+  }
+
+  try {
+    scrapedCache = scrapedCache || scrapeCurrentPage();
+    if (!currentRecord && scrapedCache?.link) {
+      await lookupCurrentJobRecord({ forceRefresh: false });
+    }
+
+    const nowStr = new Date().toLocaleString("zh-TW", { hour12: false });
+    const record = currentRecord?.rowIndex
+      ? {
+          rowIndex: currentRecord.rowIndex,
+          status: "Declined",
+          lastSynced: nowStr,
+        }
+      : {
+          rowIndex: null,
+          status: "Declined",
+          region: scrapedCache?.region || "TW",
+          visa: normalizeVisaOption(scrapedCache?.visa, scrapedCache?.region || "TW"),
+          source: scrapedCache?.source || "104",
+          link: scrapedCache?.link || window.location.href.split("?")[0].replace(/\/+$/, ""),
+          company: scrapedCache?.company || "",
+          role: scrapedCache?.role || "",
+          comp: scrapedCache?.rawSalary || "",
+          location: scrapedCache?.location || "",
+          workMode: scrapedCache?.workMode || "Onsite",
+          jdSummary: String(scrapedCache?.jdText || "").trim().slice(0, 4000),
+          lastSynced: nowStr,
+        };
+
+    const res = await sendRuntimeMessage({
+      type: "SAVE_JOB",
+      record,
+    });
+
+    if (res?.ok) {
+      currentRecord = {
+        ...(currentRecord || {}),
+        ...record,
+        rowIndex: res.rowIndex,
+        tier: res.tier ?? currentRecord?.tier,
+        totalScore: res.totalScore ?? currentRecord?.totalScore,
+      };
+      const linkUrl = currentRecord.link || scrapedCache?.link || "";
+      if (linkUrl) {
+        currentRecordUrl = normalizeJobUrl(linkUrl);
+        sheetLookupUrl = currentRecordUrl;
+      }
+      updateTriggerButtonFromRecord(currentRecord);
+      refresh104ApplyModalHelperIfOpen();
+      refreshYouratorApplyHelperIfOpen();
+
+      const drawer = document.getElementById("jts-drawer");
+      if (drawer && drawer.style.display !== "none" && scrapedCache) {
+        renderDrawerForm(drawer);
+        const msgEl = drawer.querySelector("#jts-msg");
+        if (msgEl) {
+          msgEl.style.color = "#475569";
+          msgEl.textContent = `🚫 已標記為 Declined（移至第 ${res.rowIndex} 列）`;
+        }
+      }
+
+      showJtsToast({
+        id: "decline-action",
+        variant: "info",
+        message: `🚫 已標記為 Declined（移至第 ${res.rowIndex} 列）`,
+        actionLabel: `↩️ 復原 (${prevStatus})`,
+        onAction: () => restoreJobStatusAfterDecline(res.rowIndex, prevStatus),
+        durationMs: 9000,
+      });
+    } else {
+      if (sourceBtn) {
+        sourceBtn.disabled = false;
+        sourceBtn.textContent = origText;
+      }
+      showJtsToast({
+        id: "decline-action",
+        variant: "error",
+        message: `⚠️ 標記 Declined 失敗：${(res?.error || "未收到回應").slice(0, 80)}`,
+        durationMs: 8000,
+      });
+    }
+  } catch (err) {
+    if (sourceBtn) {
+      sourceBtn.disabled = false;
+      sourceBtn.textContent = origText;
+    }
+    showJtsToast({
+      id: "decline-action",
+      variant: "error",
+      message: `⚠️ 標記 Declined 錯誤：${err.message}`,
+      durationMs: 8000,
+    });
+  }
 }
 
 async function handleClosed104JobPage() {
@@ -2240,8 +2467,17 @@ function formatSavedJobBadge(record) {
       bg: "#64748b",
     };
   }
-  const isApplied = String(record.status || "").trim() === "Applied";
+  const status = String(record.status || "").trim();
+  const isApplied = status === "Applied";
+  const isDeclined = status === "Declined";
   if (isRecordUnscored(record)) {
+    if (isDeclined) {
+      return {
+        label: `🚫 Declined (第 ${record.rowIndex} 列)`,
+        isSaved: true,
+        bg: "#64748b",
+      };
+    }
     return {
       label: isApplied
         ? `✓ Applied · 待 MCP 評分 (第 ${record.rowIndex} 列)`
@@ -2257,6 +2493,13 @@ function formatSavedJobBadge(record) {
     record.totalScore !== undefined
       ? `${record.totalScore}分`
       : "-";
+  if (isDeclined) {
+    return {
+      label: `🚫 ${tierLabel} (${scoreLabel}) · Declined`,
+      isSaved: true,
+      bg: "#64748b",
+    };
+  }
   return {
     label: `✓ ${tierLabel} (${scoreLabel})${isApplied ? " · Applied" : ""}`,
     isSaved: true,
@@ -2267,6 +2510,7 @@ function formatSavedJobBadge(record) {
 function updateTriggerButtonFromRecord(record) {
   const badge = formatSavedJobBadge(record);
   injectButton(badge.label, badge.isSaved, badge.bg);
+  syncDeclineButton(record, false);
 }
 
 async function lookupCurrentJobRecord({ forceRefresh = false } = {}) {
@@ -2627,12 +2871,28 @@ function renderDrawerForm(drawer, options) {
     <button id="jts-save-btn" style="width:100%;padding:10px;background:#059669;color:#fff;border:none;border-radius:6px;font-weight:700;cursor:pointer;">
       💾 儲存至 Google Sheet
     </button>
+    ${
+      data.status !== "Declined"
+        ? `<button id="jts-drawer-decline-btn" type="button" style="width:100%;margin-top:8px;padding:8px;background:#fef2f2;color:#b91c1c;border:1px solid #fca5a5;border-radius:6px;font-weight:700;font-size:12px;cursor:pointer;">
+            🚫 一鍵標記為 Declined（不投遞 / 婉拒）
+          </button>`
+        : `<div style="margin-top:8px;padding:7px 10px;background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;font-weight:600;text-align:center;">
+            🚫 目前狀態：Declined（可從上方狀態選單還原）
+          </div>`
+    }
     <div id="jts-msg" style="margin-top:8px;padding-bottom:12px;font-size:12px;color:#059669;word-break:break-word;"></div>
   `;
 
   drawer.querySelector("#jts-close").onclick = () => {
     drawer.style.display = "none";
   };
+
+  const drawerDeclineBtn = drawer.querySelector("#jts-drawer-decline-btn");
+  if (drawerDeclineBtn) {
+    drawerDeclineBtn.onclick = () => {
+      quickDeclineCurrentJob(drawerDeclineBtn);
+    };
+  }
 
   wireModeSwitchBar(drawer);
 
@@ -4594,7 +4854,7 @@ function renderJobStoreBatchDrawer(drawer) {
 // Upgrade B: 104 Apply-Modal HITL Autofill & Post-Submit Applied Sync
 // ==========================================
 const JTS_OWNED_SELECTOR =
-  "#jts-drawer, #jts-batch-drawer, #jts-trigger-btn, #jts-batch-trigger-btn, #jts-apply-helper-bar, #jts-cv-reminder-badge, #jts-toast-container";
+  "#jts-drawer, #jts-batch-drawer, #jts-trigger-btn, #jts-decline-btn, #jts-batch-trigger-btn, #jts-apply-helper-bar, #jts-cv-reminder-badge, #jts-toast-container";
 const JTS_COVER_LETTER_MAX_CHARS = 2000;
 const JTS_SUBMIT_WATCH_TIMEOUT_MS = 10000;
 const JTS_PENDING_104_STORAGE_KEY = "jtsPending104Applies";
@@ -7902,6 +8162,7 @@ setInterval(async () => {
       teardown104ApplyModal({ keepSubmitWatcher: false });
       const btn = document.getElementById("jts-trigger-btn");
       if (btn) btn.remove();
+      removeDeclineButton();
       const drawer = document.getElementById("jts-drawer");
       if (drawer) drawer.style.display = "none";
     }
@@ -7934,6 +8195,7 @@ setInterval(async () => {
     }
     const btn = document.getElementById("jts-trigger-btn");
     if (btn) btn.remove();
+    removeDeclineButton();
     const drawer = document.getElementById("jts-drawer");
     if (drawer) drawer.style.display = "none";
 
