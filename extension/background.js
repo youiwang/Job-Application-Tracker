@@ -400,16 +400,16 @@ async function fetch104JobDetail(jobId) {
       .join(" | ");
 
     const welfareTags = Array.isArray(welfare.tag) ? welfare.tag.join(", ") : "";
-    const welfareText = stripHtmlAndCompact(welfare.welfare || "").slice(0, 260);
+    const welfareText = stripHtmlAndCompact(welfare.welfare || "").slice(0, 900);
     const welfareLine = [welfareTags, welfareText].filter(Boolean).join(" / ");
 
-    // Build compact JD text optimized for batch LLM evaluation (~1,400 chars cap)
+    // Keep full JD details (responsibilities, requirements, bonus/PTO welfare) for accurate batch screening (~4,200 chars cap)
     const parts = [];
-    if (desc) parts.push(`【工作內容】${desc.slice(0, 750)}`);
+    if (desc) parts.push(`【工作內容】${desc.slice(0, 2200)}`);
     if (reqMeta) parts.push(`【條件】${reqMeta}`);
-    if (otherReq) parts.push(`【其他條件】${otherReq.slice(0, 500)}`);
-    if (welfareLine) parts.push(`【福利】${welfareLine.slice(0, 220)}`);
-    const jdCompact = parts.join("\n").slice(0, 1600);
+    if (otherReq) parts.push(`【其他條件】${otherReq.slice(0, 1200)}`);
+    if (welfareLine) parts.push(`【福利】${welfareLine.slice(0, 900)}`);
+    const jdCompact = parts.join("\n").slice(0, 4200);
 
     const workMode = detect104WorkMode(
       jobDetail,
@@ -448,24 +448,32 @@ async function buildBatchPrompt(jobs) {
     sal: j.rawSalary || "",
     loc: j.location || "",
     modeHint: j.workMode || "Onsite",
-    jd: (j.jdCompact || j.jdText || "").slice(0, 1500),
+    jd: (j.jdCompact || j.jdText || "").slice(0, 4000),
   }));
 
-  return `You are a technical career advisor batch-evaluating ${compactJobs.length} job postings against this candidate profile:
+  return `You are a candid technical career advisor batch-screening ${compactJobs.length} job postings against this candidate profile (Stage 1: JD-only fit screening):
 ${profile}
 
 ${rubric}
 
 ---
-### Output Instructions (STRICT)
-Evaluate ALL ${compactJobs.length} jobs below independently—do NOT skip any job and do NOT drift scores across items.
-Output ONLY a single valid \`\`\`json code block containing a JSON array of exactly ${compactJobs.length} objects (no extra prose before or after), matching this compact schema:
+### Output Instructions (STRICT — 2 Steps)
+Evaluate ALL ${compactJobs.length} jobs independently against the **absolute rubric**—do NOT skip any job and do NOT inflate the "best-looking" job in a weak batch via cross-item comparison.
+
+1. **Brief Critical Pre-Check (逐筆紅旗快評，先思考再打分):**
+   Before the JSON block, write **2–3 concise Traditional Chinese bullet lines per \`id\`** covering:
+   - **定位與硬傷**：是否偏離工程主線、門檻全不拘／跨角色救火風險，以及真實技術缺口（含領域／底層技術）。
+   - **薪資與福利打折**：若標示區間含浮動／獲利連結獎金或未保證項目，請保守打折估計（不要無根據估到上緣）。
+   - **Rubric 獨立核對**：說明 \`scoreComp / scoreTech / scoreLoc / scoreCult / qolMod\` 的給分依據。
+
+2. **Structured JSON Array (Required at the VERY END):**
+   After the pre-check, output a single valid \`\`\`json code block containing a JSON array of exactly ${compactJobs.length} objects matching this schema:
 
 \`\`\`json
 [
   {
     "id": 1,
-    "comp": "Realistic annual total-comp estimate (est. from 面議 or monthly*14)",
+    "comp": "Realistic annual total-comp estimate (discount floating/profit-linked bonuses; est. from 面議 or monthly*14)",
     "workMode": "Onsite | Hybrid | Remote",
     "techStack": "Python, SQL, Airflow, Docker",
     "mustHaveMatch": "🟢 匹配項｜🟡 需補強項",
@@ -478,18 +486,18 @@ Output ONLY a single valid \`\`\`json code block containing a JSON array of exac
     "scoreCult": 3,
     "qolMod": 0,
     "jdSummary": "1-2句繁體中文職責摘要",
-    "notes": "[結論] 主力目標/練手感/探測職等/跳過 + 一句話定位\\n[隱藏紅旗] 1-2項關鍵風險\\n[亮點與破局] 優勢與談薪/面試切入點",
-    "companyHealth": "🟢/🟡/🔴 [總結] 一句話定位（含樣本量與離職者視角提醒）\\n[勞資] 近3年勞動法令違規與裁罰/欠薪/爭議結果\\n[評價] 面試趣/GoodJob/PTT/Glassdoor綜合分（對照全站）與平均在職年資\\n[工時薪資] 日/週均工時、加班頻率、實報薪資與福利表落差\\n[體質] 上市櫃/興櫃/母公司背景與近期營收/EPS/營運穩定度"
+    "notes": "[結論] 主力目標/練手感/探測職等/跳過 + 一句話定位（初篩未做公司體檢）\\n[隱藏紅旗] 1-3項關鍵職涯、薪資或工作內容風險\\n[亮點與破局] 優勢、薪資預估理由與面試/談薪切入點"
   }
 ]
 \`\`\`
 
 Rules:
-- Keep \`id\` identical to the input \`id\`. Do NOT output \`company\`, \`role\`, \`location\`, or \`link\` (mapped locally by \`id\`).
+- Keep \`id\` identical to the input \`id\`. Do NOT output \`company\`, \`role\`, \`location\`, \`link\`, or \`companyHealth\`.
+- **Do NOT run batch Web Search or output \`companyHealth\`** (multi-company web search in one turn dilutes search depth and misses negative reviews; deep single-company health checks are run separately on Tier S / A finalists).
+- **Conservative baseline without company health check**: Set \`scoreCult\` to \`3\` (neutral) by default unless the JD itself reveals clear positive or negative engineering culture signals—NEVER inflate \`scoreCult\` to 4–5 based on startup hype or unverified claims. Score \`qolMod\` strictly from explicit JD facts (Hybrid/Remote, Day-1/better-than-statutory PTO, explicit OT/shift/non-eng chores).
 - \`workMode\` must be strictly \`"Onsite"\`, \`"Hybrid"\`, or \`"Remote"\`.
-- \`scoreComp\`, \`scoreTech\`, \`scoreLoc\`, \`scoreCult\` must be integers 1–5; \`qolMod\` integer -2 to 2 (factor verified \`companyHealth\` findings into \`scoreCult\` and \`qolMod\`).
-- For \`companyHealth\`: use Web Search (when available) to verify each unique company once (reuse the same summary if multiple items share a company). Traffic light: \`🟢\` 體質與口碑俱佳；\`🟡\` 合法穩定但有短板或樣本有限；\`🔴\` 重大勞資違法／欠薪裁員或高壓毒文化紅旗. Never fabricate numbers—explicitly state「查無公開紀錄」or「樣本偏小」when unavailable.
-- Keep text fields concise so the full ${compactJobs.length}-item JSON array is never truncated.
+- \`scoreComp\`, \`scoreTech\`, \`scoreLoc\`, \`scoreCult\` must be integers 1–5; \`qolMod\` integer -2 to 2.
+- Keep both the pre-check bullets and JSON text fields concise so the full ${compactJobs.length}-item JSON array at the end is never truncated.
 
 Jobs Batch (${compactJobs.length} items, compact JSON):
 ${JSON.stringify(compactJobs)}`;

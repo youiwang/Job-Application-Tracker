@@ -196,25 +196,81 @@ function extractJsonArrayFromText(rawText) {
     throw new Error("請先貼上 ChatGPT 或 Gemini 的回覆內容");
   }
 
+  // Prefer the last valid JSON array inside ```json ... ``` fenced blocks
+  // (matches our "brief critique first, JSON array at the end" prompt).
   const fencedMatches = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
-  let candidate =
-    fencedMatches.length > 0
-      ? fencedMatches[fencedMatches.length - 1][1].trim()
-      : trimmed;
-
-  if (!candidate.startsWith("[")) {
-    const start = candidate.indexOf("[");
-    const end = candidate.lastIndexOf("]");
-    if (start !== -1 && end !== -1 && end > start) {
-      candidate = candidate.slice(start, end + 1);
+  let lastParseError = null;
+  for (let i = fencedMatches.length - 1; i >= 0; i--) {
+    const block = (fencedMatches[i][1] || "").trim();
+    if (!block) continue;
+    try {
+      const parsed = JSON.parse(block);
+      if (Array.isArray(parsed)) return parsed;
+    } catch (err) {
+      if (!lastParseError) lastParseError = err;
     }
   }
 
+  // Unfenced fallback: scan bracket-balanced JSON arrays (skipping prose tags like [#1] or [結論])
+  const candidateStarts = [];
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === "[") {
+      const rest = trimmed.slice(i + 1).trimStart();
+      if (rest.startsWith("{") || rest.startsWith("]")) {
+        candidateStarts.push(i);
+      }
+    }
+  }
+
+  for (let sIdx = candidateStarts.length - 1; sIdx >= 0; sIdx--) {
+    const start = candidateStarts[sIdx];
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < trimmed.length; i++) {
+      const ch = trimmed[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === "[") {
+        depth++;
+      } else if (ch === "]") {
+        depth--;
+        if (depth === 0) {
+          try {
+            const parsed = JSON.parse(trimmed.slice(start, i + 1));
+            if (Array.isArray(parsed)) return parsed;
+          } catch (err) {
+            if (!lastParseError) lastParseError = err;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  // Final direct parse attempt for clearer error reporting
+  const fallbackCandidate =
+    fencedMatches.length > 0
+      ? fencedMatches[fencedMatches.length - 1][1].trim()
+      : candidateStarts.length > 0 && trimmed.lastIndexOf("]") > candidateStarts[candidateStarts.length - 1]
+        ? trimmed.slice(candidateStarts[candidateStarts.length - 1], trimmed.lastIndexOf("]") + 1)
+        : trimmed;
+
   let parsed;
   try {
-    parsed = JSON.parse(candidate);
+    parsed = JSON.parse(fallbackCandidate);
   } catch (err) {
-    throw new Error("JSON 陣列格式解析失敗：" + err.message);
+    throw new Error("JSON 陣列格式解析失敗：" + (lastParseError?.message || err.message));
   }
 
   if (!Array.isArray(parsed)) {
@@ -3492,7 +3548,7 @@ const jobStoreState = {
   jdCache: new Map(), // jobId -> fetched detail
   selectedKeys: new Set(),
   filterMode: "notInSheet", // "notInSheet" | "all"
-  chunkSize: 8,
+  chunkSize: 5,
   chunks: [], // [{ index, items, parsedMap, parsedList, rawText, upserted, error }]
   isFetchingJds: false,
   fetchProgress: { done: 0, total: 0, errors: 0 },
@@ -4176,7 +4232,7 @@ async function fetchJdsForSelectedAndChunk(drawer) {
   );
 
   // Split into chunks of jobStoreState.chunkSize
-  const size = Number(jobStoreState.chunkSize) || 8;
+  const size = Number(jobStoreState.chunkSize) || 5;
   const chunks = [];
   for (let i = 0; i < enriched.length; i += size) {
     const slice = enriched.slice(i, i + size).map((job, localIdx) => ({
@@ -4440,8 +4496,8 @@ function renderJobStoreBatchDrawer(drawer) {
         isMcpBatch
           ? ""
           : `<select id="jts-chunk-size" title="每組筆數" style="padding:6px;border-radius:6px;border:1px solid #cbd5e1;font-size:12px;">
-              <option value="5" ${jobStoreState.chunkSize === 5 ? "selected" : ""}>5 筆/組</option>
-              <option value="8" ${jobStoreState.chunkSize === 8 ? "selected" : ""}>8 筆/組 (推薦)</option>
+              <option value="5" ${jobStoreState.chunkSize === 5 ? "selected" : ""}>5 筆/組 (推薦)</option>
+              <option value="8" ${jobStoreState.chunkSize === 8 ? "selected" : ""}>8 筆/組</option>
               <option value="10" ${jobStoreState.chunkSize === 10 ? "selected" : ""}>10 筆/組</option>
             </select>`
       }
@@ -4514,9 +4570,12 @@ function renderJobStoreBatchDrawer(drawer) {
         <div id="jts-batch-global-msg" style="margin-top:8px;padding-bottom:14px;font-size:12px;word-break:break-word;"></div>
       `
         : `
-    <button id="jts-fetch-chunk-btn" style="width:100%;padding:9px;margin-bottom:10px;background:#1E3A8A;color:#fff;border:none;border-radius:6px;font-weight:700;font-size:13px;cursor:pointer;" ${jobStoreState.isFetchingJds || selectedCount === 0 ? "disabled" : ""}>
+    <button id="jts-fetch-chunk-btn" style="width:100%;padding:9px;margin-bottom:6px;background:#1E3A8A;color:#fff;border:none;border-radius:6px;font-weight:700;font-size:13px;cursor:pointer;" ${jobStoreState.isFetchingJds || selectedCount === 0 ? "disabled" : ""}>
       ${jobStoreState.isFetchingJds ? "⏳ 抓取 JD 中..." : `📥 抓取 JD 並切分為 ${Math.max(1, Math.ceil(selectedCount / jobStoreState.chunkSize))} 組 Prompt（共 ${selectedCount} 筆）`}
     </button>
+    <div style="font-size:11px;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:5px;padding:6px 8px;margin-bottom:8px;line-height:1.45;">
+      💡 批次模式專注「完整 JD 初篩」（不執行淺層公司體檢，避免搜尋預算稀釋漏查負評）；初篩出 Tier S / A 後再於單筆職缺或 MCP 跑單公司深度體檢。
+    </div>
     <div id="jts-fetch-progress" style="font-size:12px;color:#1d4ed8;margin-bottom:8px;">${jobStoreState.isFetchingJds ? `⏳ 正在抓取 JD (${jobStoreState.fetchProgress.done} / ${jobStoreState.fetchProgress.total})` : ""}</div>
 
     <div id="jts-chunks-container">
@@ -4649,7 +4708,7 @@ function renderJobStoreBatchDrawer(drawer) {
   const chunkSizeSel = drawer.querySelector("#jts-chunk-size");
   if (chunkSizeSel) {
     chunkSizeSel.onchange = (e) => {
-      jobStoreState.chunkSize = Number(e.target.value) || 8;
+      jobStoreState.chunkSize = Number(e.target.value) || 5;
       renderJobStoreBatchDrawer(drawer);
     };
   }
