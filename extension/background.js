@@ -478,7 +478,8 @@ Output ONLY a single valid \`\`\`json code block containing a JSON array of exac
     "scoreCult": 3,
     "qolMod": 0,
     "jdSummary": "1-2句繁體中文職責摘要",
-    "notes": "[結論] 主力目標/練手感/探測職等/跳過 + 一句話定位\\n[隱藏紅旗] 1-2項關鍵風險\\n[亮點與破局] 優勢與談薪/面試切入點"
+    "notes": "[結論] 主力目標/練手感/探測職等/跳過 + 一句話定位\\n[隱藏紅旗] 1-2項關鍵風險\\n[亮點與破局] 優勢與談薪/面試切入點",
+    "companyHealth": "🟢/🟡/🔴 [總結] 一句話定位（含樣本量與離職者視角提醒）\\n[勞資] 近3年勞動法令違規與裁罰/欠薪/爭議結果\\n[評價] 面試趣/GoodJob/PTT/Glassdoor綜合分（對照全站）與平均在職年資\\n[工時薪資] 日/週均工時、加班頻率、實報薪資與福利表落差\\n[體質] 上市櫃/興櫃/母公司背景與近期營收/EPS/營運穩定度"
   }
 ]
 \`\`\`
@@ -486,7 +487,8 @@ Output ONLY a single valid \`\`\`json code block containing a JSON array of exac
 Rules:
 - Keep \`id\` identical to the input \`id\`. Do NOT output \`company\`, \`role\`, \`location\`, or \`link\` (mapped locally by \`id\`).
 - \`workMode\` must be strictly \`"Onsite"\`, \`"Hybrid"\`, or \`"Remote"\`.
-- \`scoreComp\`, \`scoreTech\`, \`scoreLoc\`, \`scoreCult\` must be integers 1–5; \`qolMod\` integer -2 to 2.
+- \`scoreComp\`, \`scoreTech\`, \`scoreLoc\`, \`scoreCult\` must be integers 1–5; \`qolMod\` integer -2 to 2 (factor verified \`companyHealth\` findings into \`scoreCult\` and \`qolMod\`).
+- For \`companyHealth\`: use Web Search (when available) to verify each unique company once (reuse the same summary if multiple items share a company). Traffic light: \`🟢\` 體質與口碑俱佳；\`🟡\` 合法穩定但有短板或樣本有限；\`🔴\` 重大勞資違法／欠薪裁員或高壓毒文化紅旗. Never fabricate numbers—explicitly state「查無公開紀錄」or「樣本偏小」when unavailable.
 - Keep text fields concise so the full ${compactJobs.length}-item JSON array is never truncated.
 
 Jobs Batch (${compactJobs.length} items, compact JSON):

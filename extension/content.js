@@ -241,16 +241,41 @@ function computePreviewScoreAndTier(s) {
   return { totalScore, tier };
 }
 
+let _jtsContextInvalidatedAlerted = false;
+const _PASSIVE_RUNTIME_MESSAGE_TYPES = new Set(["LOOKUP_JOB", "LIST_JOBS"]);
+
+function _handleInvalidatedExtensionContext(messageType, rawErrMsg) {
+  const staleContextMsg = "擴充功能已更新，請重新整理 (F5) 此頁面以繼續使用。";
+  console.warn(
+    `[JTS] extension context invalidated (${messageType}):`,
+    rawErrMsg || "runtime.id unavailable",
+  );
+  if (
+    !_jtsContextInvalidatedAlerted &&
+    !_PASSIVE_RUNTIME_MESSAGE_TYPES.has(messageType)
+  ) {
+    _jtsContextInvalidatedAlerted = true;
+    alert(staleContextMsg);
+  }
+  return { ok: false, error: staleContextMsg };
+}
+
 function sendRuntimeMessage(message) {
   return new Promise((resolve) => {
-    console.log("[JTS] sendRuntimeMessage:", message.type);
+    const msgType = message?.type || "UNKNOWN";
+    if (!chrome?.runtime?.id) {
+      resolve(_handleInvalidatedExtensionContext(msgType, "runtime.id unavailable"));
+      return;
+    }
+
+    console.log("[JTS] sendRuntimeMessage:", msgType);
     const timeoutMs =
-      MESSAGE_TIMEOUT_MS[message.type] || MESSAGE_TIMEOUT_MS.default;
+      MESSAGE_TIMEOUT_MS[msgType] || MESSAGE_TIMEOUT_MS.default;
     const timeoutId = setTimeout(() => {
-      console.error("[JTS] runtime message timed out:", message.type);
+      console.error("[JTS] runtime message timed out:", msgType);
       resolve({
         ok: false,
-        error: `Extension response timed out (${message.type})`,
+        error: `Extension response timed out (${msgType})`,
       });
     }, timeoutMs);
 
@@ -259,20 +284,27 @@ function sendRuntimeMessage(message) {
         clearTimeout(timeoutId);
         const err = chrome.runtime.lastError;
         if (err) {
-          console.error("[JTS] runtime lastError:", err.message);
-          resolve({ ok: false, error: err.message });
+          const errMsg = err.message || String(err);
+          if (errMsg.includes("Extension context invalidated")) {
+            resolve(_handleInvalidatedExtensionContext(msgType, errMsg));
+            return;
+          }
+          console.error("[JTS] runtime lastError:", errMsg);
+          resolve({ ok: false, error: errMsg });
           return;
         }
-        console.log("[JTS] runtime response:", message.type, res);
+        console.log("[JTS] runtime response:", msgType, res);
         resolve(res);
       });
     } catch (err) {
       clearTimeout(timeoutId);
-      console.error("[JTS] sendRuntimeMessage threw:", err);
-      if (err.message.includes("Extension context invalidated")) {
-        alert("擴充功能已更新，請重新整理 (F5) 此頁面以繼續使用。");
+      const errMsg = err?.message || String(err);
+      if (errMsg.includes("Extension context invalidated")) {
+        resolve(_handleInvalidatedExtensionContext(msgType, errMsg));
+        return;
       }
-      resolve({ ok: false, error: err.message });
+      console.error("[JTS] sendRuntimeMessage threw:", err);
+      resolve({ ok: false, error: errMsg });
     }
   });
 }
@@ -4041,6 +4073,7 @@ function buildRecordFromBatchItem(baseJob, scored) {
   const workMode = ["Onsite", "Hybrid", "Remote"].includes(scored.workMode)
     ? scored.workMode
     : baseJob.workMode || "Onsite";
+  const companyHealthVal = String(scored.companyHealth || "").trim();
 
   return {
     rowIndex: match?.rowIndex || null,
@@ -4066,6 +4099,7 @@ function buildRecordFromBatchItem(baseJob, scored) {
     qolMod: Number(scored.qolMod) || 0,
     jdSummary: String(scored.jdSummary || "").trim(),
     notes: String(scored.notes || "").trim(),
+    ...(companyHealthVal ? { companyHealth: companyHealthVal } : {}),
     lastSynced: new Date().toLocaleString("zh-TW", { hour12: false }),
   };
 }
@@ -4524,17 +4558,28 @@ function renderJobStoreBatchDrawer(drawer) {
                 ? `
                 <div style="max-height:170px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:5px;margin-bottom:6px;background:#fff;">
                   ${chunk.parsedRecords
-                    .map(
-                      ({ id, record, preview, isUpdate }) => `
+                    .map(({ id, record, preview, isUpdate }) => {
+                      const healthText = String(record.companyHealth || "").trim();
+                      const healthIcon = healthText.startsWith("🟢")
+                        ? "🟢"
+                        : healthText.startsWith("🟡")
+                          ? "🟡"
+                          : healthText.startsWith("🔴")
+                            ? "🔴"
+                            : healthText
+                              ? "🏥"
+                              : "";
+                      return `
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:5px 8px;border-bottom:1px solid #f1f5f9;font-size:11px;">
                       <div style="min-width:0;flex:1;">
                         <span style="color:#64748b;">#${id}</span>
                         <b>${escapeHtml(record.company)}</b> · ${escapeHtml(record.role)}
                       </div>
+                      ${healthIcon ? `<span title="${escapeHtml(healthText)}" style="cursor:help;font-size:11px;">${healthIcon}</span>` : ""}
                       <span style="white-space:nowrap;font-weight:700;color:${preview.tier === "Tier S" ? "#b45309" : preview.tier === "Tier A" ? "#059669" : preview.tier === "Tier C" ? "#dc2626" : "#475569"};">${preview.tier} (${preview.totalScore})</span>
                       <span style="white-space:nowrap;font-size:10px;padding:1px 5px;border-radius:4px;background:${isUpdate ? "#fef3c7" : "#dbeafe"};color:${isUpdate ? "#92400e" : "#1e40af"};">${isUpdate ? "Update" : "Insert"}</span>
-                    </div>`,
-                    )
+                    </div>`;
+                    })
                     .join("")}
                 </div>
                 <button class="jts-upsert-chunk-btn" data-chunk="${chunk.index}" style="width:100%;padding:7px;background:#059669;color:#fff;border:none;border-radius:5px;font-weight:700;font-size:12px;cursor:pointer;">
