@@ -138,6 +138,12 @@ async function markJobAppliedInSheet(msg) {
   if (msg.rowIndex) {
     body.rowIndex = msg.rowIndex;
   }
+  if (msg.createIfMissing) {
+    body.createIfMissing = true;
+    if (msg.fallbackRecord && typeof msg.fallbackRecord === "object") {
+      body.fallbackRecord = msg.fallbackRecord;
+    }
+  }
 
   const res = await fetch(cfg.APPS_SCRIPT_URL, {
     method: "POST",

@@ -748,27 +748,147 @@ function isYouratorClosedPage() {
 }
 
 const JTS_YOURATOR_JOB_CACHE_PREFIX = "jtsYouratorJobCache:";
+const JTS_YOURATOR_JOB_CACHE_STORAGE_KEY = "jtsYouratorJobCache";
+const JTS_104_JOB_CACHE_PREFIX = "jts104JobCache:";
+const JTS_104_JOB_CACHE_STORAGE_KEY = "jts104JobCache";
+const JTS_JOB_PAGE_CACHE_TTL_MS = 60 * 60 * 1000;
+const JTS_JOB_PAGE_CACHE_MAX_ENTRIES = 20;
+
+function inferWorkModeFromText(text) {
+  const combined = String(text || "");
+  if (/部分遠端|混合辦公|混合工作|\bhybrid\b/i.test(combined)) {
+    return "Hybrid";
+  }
+  if (
+    /完全遠端|全遠端|遠端工作|可遠端|居家辦公|100%\s*remote|\bremote\b/i.test(
+      combined,
+    ) &&
+    !/不可遠端|非遠端|not remote|no remote|non-remote/i.test(combined)
+  ) {
+    return "Remote";
+  }
+  return "Onsite";
+}
+
+function saveJobPageCacheToLocal(storageKey, key, entry) {
+  const normKey = String(key || "").trim().toLowerCase();
+  if (!normKey || !entry) return;
+  try {
+    chrome.storage?.local?.get({ [storageKey]: {} }, (res) => {
+      const map = { ...(res?.[storageKey] || {}) };
+      const now = Date.now();
+      for (const [k, v] of Object.entries(map)) {
+        if (!v?.cachedAt || now - v.cachedAt > JTS_JOB_PAGE_CACHE_TTL_MS) {
+          delete map[k];
+        }
+      }
+      map[normKey] = entry;
+      const entries = Object.entries(map).sort(
+        (a, b) => (b[1]?.cachedAt || 0) - (a[1]?.cachedAt || 0),
+      );
+      const trimmed = {};
+      for (const [k, v] of entries.slice(0, JTS_JOB_PAGE_CACHE_MAX_ENTRIES)) {
+        trimmed[k] = v;
+      }
+      chrome.storage?.local?.set({ [storageKey]: trimmed });
+    });
+  } catch (_) {}
+}
+
+function loadJobPageCacheFromLocal(storageKey, key) {
+  return new Promise((resolve) => {
+    const normKey = String(key || "").trim().toLowerCase();
+    if (!normKey) {
+      resolve(null);
+      return;
+    }
+    try {
+      if (chrome.storage?.local?.get) {
+        chrome.storage.local.get({ [storageKey]: {} }, (res) => {
+          const entry = res?.[storageKey]?.[normKey];
+          if (
+            entry?.cachedAt &&
+            Date.now() - entry.cachedAt <= JTS_JOB_PAGE_CACHE_TTL_MS
+          ) {
+            resolve(entry);
+          } else {
+            resolve(null);
+          }
+        });
+        return;
+      }
+    } catch (_) {}
+    resolve(null);
+  });
+}
+
+function save104JobPageCache(scraped) {
+  const jobId = extract104JobIdFromUrl(scraped?.link || "");
+  if (!jobId) return;
+  const entry = {
+    link: scraped.link || "",
+    company: scraped.company || "",
+    role: scraped.role || "",
+    location: scraped.location || "",
+    rawSalary: scraped.rawSalary || "",
+    workMode: scraped.workMode || "Onsite",
+    region: scraped.region || "TW",
+    visa: scraped.visa || "Local (TW)",
+    jdText: String(scraped.jdText || "").slice(0, 4000),
+    cachedAt: Date.now(),
+  };
+  try {
+    sessionStorage.setItem(
+      `${JTS_104_JOB_CACHE_PREFIX}${jobId}`,
+      JSON.stringify(entry),
+    );
+  } catch (_) {}
+  saveJobPageCacheToLocal(JTS_104_JOB_CACHE_STORAGE_KEY, jobId, entry);
+}
+
+function load104JobPageCache(jobId) {
+  if (!jobId) return null;
+  try {
+    const raw = sessionStorage.getItem(`${JTS_104_JOB_CACHE_PREFIX}${jobId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.cachedAt || Date.now() - parsed.cachedAt > JTS_JOB_PAGE_CACHE_TTL_MS) {
+      return null;
+    }
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function load104JobPageCacheAsync(jobId) {
+  const syncHit = load104JobPageCache(jobId);
+  if (syncHit) return syncHit;
+  return loadJobPageCacheFromLocal(JTS_104_JOB_CACHE_STORAGE_KEY, jobId);
+}
 
 function saveYouratorJobPageCache(scraped) {
   const jobId = extractYouratorJobIdFromUrl(scraped?.link || "");
   if (!jobId) return;
+  const entry = {
+    link: scraped.link || "",
+    company: scraped.company || "",
+    role: scraped.role || "",
+    location: scraped.location || "",
+    rawSalary: scraped.rawSalary || "",
+    workMode: scraped.workMode || "Onsite",
+    region: scraped.region || "TW",
+    visa: scraped.visa || "Local (TW)",
+    jdText: String(scraped.jdText || "").slice(0, 4000),
+    cachedAt: Date.now(),
+  };
   try {
     sessionStorage.setItem(
       `${JTS_YOURATOR_JOB_CACHE_PREFIX}${jobId}`,
-      JSON.stringify({
-        link: scraped.link || "",
-        company: scraped.company || "",
-        role: scraped.role || "",
-        location: scraped.location || "",
-        rawSalary: scraped.rawSalary || "",
-        workMode: scraped.workMode || "Onsite",
-        region: scraped.region || "TW",
-        visa: scraped.visa || "Local (TW)",
-        jdText: String(scraped.jdText || "").slice(0, 8000),
-        cachedAt: Date.now(),
-      }),
+      JSON.stringify(entry),
     );
   } catch (_) {}
+  saveJobPageCacheToLocal(JTS_YOURATOR_JOB_CACHE_STORAGE_KEY, jobId, entry);
 }
 
 function loadYouratorJobPageCache(jobId) {
@@ -779,13 +899,65 @@ function loadYouratorJobPageCache(jobId) {
     );
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed?.cachedAt || Date.now() - parsed.cachedAt > 60 * 60 * 1000) {
+    if (!parsed?.cachedAt || Date.now() - parsed.cachedAt > JTS_JOB_PAGE_CACHE_TTL_MS) {
       return null;
     }
     return parsed;
   } catch (_) {
     return null;
   }
+}
+
+async function loadYouratorJobPageCacheAsync(jobId) {
+  const syncHit = loadYouratorJobPageCache(jobId);
+  if (syncHit) return syncHit;
+  return loadJobPageCacheFromLocal(JTS_YOURATOR_JOB_CACHE_STORAGE_KEY, jobId);
+}
+
+function buildAppliedFallbackRecord(snapshot, defaults = {}) {
+  const region = String(snapshot?.region || defaults.region || "TW").trim() || "TW";
+  const link = String(snapshot?.link || defaults.link || "").trim();
+  const company = String(snapshot?.company || defaults.company || "").trim();
+  const role = String(snapshot?.role || defaults.role || "").trim();
+  const location = String(snapshot?.location || defaults.location || "").trim();
+  const comp = String(
+    snapshot?.comp || snapshot?.rawSalary || defaults.comp || "",
+  ).trim();
+  const rawWorkMode = String(snapshot?.workMode || defaults.workMode || "Onsite").trim();
+  const workMode = ["Onsite", "Hybrid", "Remote"].includes(rawWorkMode)
+    ? rawWorkMode
+    : inferWorkModeFromText(rawWorkMode);
+  const jdSummary = String(
+    snapshot?.jdSummary || snapshot?.jdText || defaults.jdSummary || "",
+  )
+    .trim()
+    .slice(0, 4000);
+  const appliedDate = String(snapshot?.appliedDate || getTodayLocalYmd()).trim();
+  const cvVersion = String(snapshot?.cvVersion || "").trim();
+  const coverLetter = String(snapshot?.coverLetter || "").trim();
+  const lastSynced =
+    String(defaults.lastSynced || snapshot?.lastSynced || "").trim() ||
+    new Date().toLocaleString("zh-TW", { hour12: false });
+
+  const record = {
+    rowIndex: null,
+    status: "Applied",
+    source: String(snapshot?.source || defaults.source || "104").trim() || "104",
+    region,
+    visa: normalizeVisaOption(snapshot?.visa || defaults.visa, region),
+    link,
+    company,
+    role,
+    location,
+    workMode,
+    comp,
+    jdSummary,
+    appliedDate,
+    lastSynced,
+  };
+  if (cvVersion) record.cvVersion = cvVersion;
+  if (coverLetter) record.coverLetter = coverLetter;
+  return record;
 }
 
 function extractYouratorRole(jsonLd) {
@@ -2156,6 +2328,7 @@ function scrape104Page() {
 
   let rawSalary = "";
   let location = "";
+  let remoteText = "";
   document
     .querySelectorAll(".job-description-table .list-row")
     .forEach((row) => {
@@ -2163,9 +2336,11 @@ function scrape104Page() {
       const val = row.querySelector(".list-row__data")?.innerText?.trim() || "";
       if (label.includes("工作待遇")) rawSalary = val;
       if (label.includes("上班地點")) location = val;
+      if (label.includes("遠端工作")) remoteText = val;
     });
 
-  return {
+  const workMode = inferWorkModeFromText(`${remoteText} ${role} ${jdText}`);
+  const scraped = {
     link: get104CanonicalJobUrl(),
     region: "TW",
     visa: "Local (TW)",
@@ -2175,8 +2350,11 @@ function scrape104Page() {
     company,
     rawSalary,
     location,
+    workMode,
     jdText,
   };
+  save104JobPageCache(scraped);
+  return scraped;
 }
 
 function injectButton(labelText, isSaved, customBg, customOnClick) {
@@ -2656,9 +2834,19 @@ async function lookupCurrentJobRecord({ forceRefresh = false } = {}) {
   return promise;
 }
 
-async function syncWithSheet({ forceRefresh = false } = {}) {
-  scrapedCache = scrapeCurrentPage();
-  if (!scrapedCache.role && !is104ClosedPage() && !isYouratorClosedPage()) {
+async function syncWithSheet({ forceRefresh = false, skipScrape = false } = {}) {
+  const isPostSubmitLandingPage =
+    is104ApplyDonePage() ||
+    (isYouratorPage() && !isYouratorJobPage() && !isYouratorCheckResumePage());
+  if (!skipScrape && (!isPostSubmitLandingPage || !scrapedCache?.link)) {
+    scrapedCache = scrapeCurrentPage();
+  }
+  if (
+    !scrapedCache?.role &&
+    !scrapedCache?.link &&
+    !is104ClosedPage() &&
+    !isYouratorClosedPage()
+  ) {
     return null;
   }
 
@@ -2747,7 +2935,10 @@ async function openDrawer(options = {}) {
 
   // Always re-query Sheet on click so manual edits or slow page loads are never missed
   await loadWorkMode();
-  const lookupRes = await syncWithSheet({ forceRefresh: true });
+  const lookupRes = await syncWithSheet({
+    forceRefresh: true,
+    skipScrape: Boolean(options?.skipScrape),
+  });
   renderDrawerForm(drawer, options);
 
   if (lookupRes && !lookupRes.ok) {
@@ -5646,7 +5837,7 @@ function render104ApplyModalHelper() {
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <span style="font-weight:700;color:#1E3A8A;">Job Tracker</span>
           <span style="padding:2px 7px;border-radius:999px;background:#f1f5f9;color:#64748b;font-size:11px;">尚無 MCP 自薦信草稿</span>
-          <span style="font-size:11px;color:#64748b;">（此職缺尚未建檔）</span>
+          <span style="font-size:11px;color:#64748b;">（尚未建檔，送出後將自動新增為 Applied）</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
           <button type="button" id="jts-modal-open-drawer-btn" style="padding:4px 9px;border-radius:5px;border:none;background:#1E3A8A;color:#fff;font-size:11px;font-weight:600;cursor:pointer;">+ Track Job</button>
@@ -6057,8 +6248,15 @@ function snapshot104ApplyModal(modalEl, textareaEl) {
 
   const snapshot = {
     link,
+    source: "104",
+    region: scraped.region || "TW",
+    visa: scraped.visa || "Local (TW)",
     company: scraped.company || cachedRecord?.company || "",
     role: scraped.role || cachedRecord?.role || "",
+    comp: scraped.rawSalary || "",
+    location: scraped.location || "",
+    workMode: scraped.workMode || "Onsite",
+    jdSummary: String(scraped.jdText || "").trim().slice(0, 4000),
     cvVersion,
     cvVersionSource: domCvVersion
       ? "modal"
@@ -6217,6 +6415,7 @@ async function sync104AppliedToSheet(snapshot, { force = false } = {}) {
   const appliedDate = snapshot?.appliedDate || getTodayLocalYmd();
   const cvVersion = String(snapshot?.cvVersion || "").trim();
   const coverLetter = String(snapshot?.coverLetter || "").trim();
+  const lastSynced = new Date().toLocaleString("zh-TW", { hour12: false });
 
   showJtsToast({
     id: "apply-sync",
@@ -6226,33 +6425,141 @@ async function sync104AppliedToSheet(snapshot, { force = false } = {}) {
   });
 
   try {
+    const jobId = extract104JobIdFromUrl(canonicalUrl);
+    const cachedJob = jobId ? await load104JobPageCacheAsync(jobId) : null;
+    const sameScrapedCache =
+      scrapedCache && normalizeJobUrl(scrapedCache.link || "") === normUrl
+        ? scrapedCache
+        : null;
+    const enrichedSnapshot = {
+      link: canonicalUrl,
+      source: snapshot?.source || sameScrapedCache?.source || "104",
+      region:
+        snapshot?.region || sameScrapedCache?.region || cachedJob?.region || "TW",
+      visa:
+        snapshot?.visa ||
+        sameScrapedCache?.visa ||
+        cachedJob?.visa ||
+        "Local (TW)",
+      company:
+        snapshot?.company ||
+        sameScrapedCache?.company ||
+        cachedJob?.company ||
+        "",
+      role: snapshot?.role || sameScrapedCache?.role || cachedJob?.role || "",
+      comp:
+        snapshot?.comp ||
+        snapshot?.rawSalary ||
+        sameScrapedCache?.rawSalary ||
+        cachedJob?.rawSalary ||
+        "",
+      location:
+        snapshot?.location ||
+        sameScrapedCache?.location ||
+        cachedJob?.location ||
+        "",
+      workMode:
+        snapshot?.workMode ||
+        sameScrapedCache?.workMode ||
+        cachedJob?.workMode ||
+        "Onsite",
+      jdSummary:
+        snapshot?.jdSummary ||
+        snapshot?.jdText ||
+        sameScrapedCache?.jdText ||
+        cachedJob?.jdText ||
+        "",
+      cvVersion,
+      appliedDate,
+      coverLetter,
+    };
+    const fallbackRecord = buildAppliedFallbackRecord(enrichedSnapshot, {
+      source: "104",
+      region: "TW",
+      visa: "Local (TW)",
+      link: canonicalUrl,
+      lastSynced,
+    });
+    const canAutoCreate = Boolean(
+      fallbackRecord.link || fallbackRecord.company || fallbackRecord.role,
+    );
+
     const message = {
       type: "MARK_JOB_APPLIED",
       link: canonicalUrl,
       url: canonicalUrl,
-      company: snapshot?.company || "",
-      role: snapshot?.role || "",
+      company: enrichedSnapshot.company,
+      role: enrichedSnapshot.role,
       status: "Applied",
       appliedDate,
       cvVersion,
-      lastSynced: new Date().toLocaleString("zh-TW", { hour12: false }),
+      lastSynced,
     };
     if (coverLetter) {
       message.coverLetter = coverLetter;
     }
+    if (canAutoCreate) {
+      message.createIfMissing = true;
+      message.fallbackRecord = fallbackRecord;
+    }
 
-    const res = await sendRuntimeMessage(message);
+    let res = await sendRuntimeMessage(message);
+    let wasAutoCreated = Boolean(res?.ok && res.created);
+
+    // Backward-compatibility fallback when deployed Apps Script hasn't added createIfMissing yet
+    if (
+      canAutoCreate &&
+      (res?.notFound || (res?.ok && res.found === false && !res.created))
+    ) {
+      showJtsToast({
+        id: "apply-sync",
+        variant: "info",
+        message: "⏳ 此職缺尚未建檔，正在自動新增並同步 Applied 至 Google Sheet...",
+        durationMs: 0,
+      });
+      const saveRes = await sendRuntimeMessage({
+        type: "SAVE_JOB",
+        record: fallbackRecord,
+      });
+      if (saveRes?.ok && saveRes.rowIndex) {
+        wasAutoCreated = true;
+        res = {
+          ok: true,
+          created: true,
+          rowIndex: saveRes.rowIndex,
+          tier: saveRes.tier ?? "",
+          totalScore: saveRes.totalScore ?? "",
+          record: {
+            ...fallbackRecord,
+            rowIndex: saveRes.rowIndex,
+            tier: saveRes.tier ?? "",
+            totalScore: saveRes.totalScore ?? "",
+          },
+        };
+      } else {
+        showJtsToast({
+          id: "apply-sync",
+          variant: "error",
+          message: `⚠️ 自動建檔失敗：${(saveRes?.error || "未收到回應").slice(0, 90)}`,
+          actionLabel: "🔄 重試同步",
+          onAction: () => sync104AppliedToSheet(enrichedSnapshot, { force: true }),
+          durationMs: 14000,
+        });
+        return saveRes;
+      }
+    }
 
     if (res?.ok && (res.record || res.rowIndex)) {
       if (normUrl) {
         mark104UrlSyncedInSession(normUrl);
       }
-      clearPending104ApplySnapshot(extract104JobIdFromUrl(canonicalUrl));
+      clearPending104ApplySnapshot(jobId);
 
       const currentPageNorm = normalizeJobUrl(get104CanonicalJobUrl());
       const isSameJobPage = is104JobPage() && normUrl === currentPageNorm;
       const updatedRecord = res.record || {
         ...(isSameJobPage ? currentRecord || {} : {}),
+        ...(wasAutoCreated ? fallbackRecord : {}),
         rowIndex: res.rowIndex,
         tier: res.tier,
         totalScore: res.totalScore,
@@ -6265,6 +6572,23 @@ async function sync104AppliedToSheet(snapshot, { force = false } = {}) {
         updatedRecord.cvVersion || cvVersion || "",
       ).trim();
 
+      if (!isSameJobPage) {
+        scrapedCache = {
+          ...(scrapedCache || {}),
+          link: canonicalUrl,
+          region: updatedRecord.region || fallbackRecord.region,
+          visa: updatedRecord.visa || fallbackRecord.visa,
+          source: updatedRecord.source || fallbackRecord.source,
+          status: "Applied",
+          company: updatedRecord.company || fallbackRecord.company,
+          role: updatedRecord.role || fallbackRecord.role,
+          rawSalary: updatedRecord.comp || fallbackRecord.comp,
+          location: updatedRecord.location || fallbackRecord.location,
+          workMode: updatedRecord.workMode || fallbackRecord.workMode,
+          jdText: updatedRecord.jdSummary || fallbackRecord.jdSummary,
+        };
+      }
+
       if (isSameJobPage) {
         currentRecord = updatedRecord;
         currentRecordUrl = normUrl;
@@ -6273,9 +6597,13 @@ async function sync104AppliedToSheet(snapshot, { force = false } = {}) {
         if (applyModalState.badgeResetTimer) {
           clearTimeout(applyModalState.badgeResetTimer);
         }
-        const badgeLabel = resolvedCv
-          ? `✓ 已同步 Applied (${resolvedCv})`
-          : "✓ 已同步 Applied 至 Sheet";
+        const badgeLabel = wasAutoCreated
+          ? resolvedCv
+            ? `✓ 已自動建檔 Applied (${resolvedCv})`
+            : "✓ 已自動建檔並同步 Applied"
+          : resolvedCv
+            ? `✓ 已同步 Applied (${resolvedCv})`
+            : "✓ 已同步 Applied 至 Sheet";
         injectButton(badgeLabel, true, "#059669");
         applyModalState.badgeResetTimer = setTimeout(() => {
           applyModalState.badgeResetTimer = null;
@@ -6292,18 +6620,33 @@ async function sync104AppliedToSheet(snapshot, { force = false } = {}) {
         if (drawer && drawer.style.display !== "none" && scrapedCache) {
           renderDrawerForm(drawer);
         }
+      } else {
+        currentRecord = updatedRecord;
+        currentRecordUrl = normUrl;
+        sheetLookupUrl = normUrl;
       }
 
       const rowIndexLabel = updatedRecord.rowIndex
         ? `第 ${updatedRecord.rowIndex} 列`
         : "Sheet";
       const cvSuffix = resolvedCv ? ` (${resolvedCv})` : "";
-      showJtsToast({
-        id: "apply-sync",
-        variant: "success",
-        message: `✓ 已同步 Applied${cvSuffix}（${rowIndexLabel} · ${appliedDate}）`,
-        durationMs: 7000,
-      });
+      if (wasAutoCreated) {
+        showJtsToast({
+          id: "apply-sync",
+          variant: "success",
+          message: `✓ 此職缺尚未建檔，已自動新增並同步 Applied${cvSuffix}（${rowIndexLabel} · ${appliedDate}）`,
+          actionLabel: "✏️ 檢視 / 編輯",
+          onAction: () => openDrawer({ skipScrape: true }),
+          durationMs: 10000,
+        });
+      } else {
+        showJtsToast({
+          id: "apply-sync",
+          variant: "success",
+          message: `✓ 已同步 Applied${cvSuffix}（${rowIndexLabel} · ${appliedDate}）`,
+          durationMs: 7000,
+        });
+      }
       return res;
     }
 
@@ -6319,6 +6662,7 @@ async function sync104AppliedToSheet(snapshot, { force = false } = {}) {
             appliedDate,
             cvVersion,
             coverLetter,
+            skipScrape: !is104JobPage(),
           }),
         durationMs: 18000,
       });
@@ -6737,11 +7081,49 @@ async function handle104ApplyDonePage() {
   }
 
   const doneScraped = scrape104ApplyDonePage(jobId);
-  const pending = await loadPending104ApplySnapshot(jobId);
+  const [pending, cachedJob] = await Promise.all([
+    loadPending104ApplySnapshot(jobId),
+    load104JobPageCacheAsync(jobId),
+  ]);
+
+  let company = pending?.company || cachedJob?.company || doneScraped.company || "";
+  let role = pending?.role || cachedJob?.role || doneScraped.role || "";
+  let comp = pending?.comp || pending?.rawSalary || cachedJob?.rawSalary || "";
+  let location = pending?.location || cachedJob?.location || doneScraped.location || "";
+  let workMode = pending?.workMode || cachedJob?.workMode || "Onsite";
+  let jdSummary = pending?.jdSummary || pending?.jdText || cachedJob?.jdText || "";
+
+  if (!company || !role || !comp || !location || !jdSummary) {
+    try {
+      const detailRes = await sendRuntimeMessage({
+        type: "FETCH_104_JD",
+        jobId,
+      });
+      const d = detailRes?.ok ? detailRes.detail : null;
+      if (d) {
+        if (!company && d.company) company = d.company;
+        if (!role && d.role) role = d.role;
+        if (!comp && d.rawSalary) comp = d.rawSalary;
+        if (!location && d.location) location = d.location;
+        if ((!pending?.workMode && !cachedJob?.workMode) && d.workMode) {
+          workMode = d.workMode;
+        }
+        if (!jdSummary && d.jdCompact) jdSummary = d.jdCompact;
+      }
+    } catch (_) {}
+  }
+
   const snapshot = {
-    link: pending?.link || canonicalUrl,
-    company: pending?.company || doneScraped.company || "",
-    role: pending?.role || doneScraped.role || "",
+    link: pending?.link || cachedJob?.link || canonicalUrl,
+    source: "104",
+    region: pending?.region || cachedJob?.region || "TW",
+    visa: pending?.visa || cachedJob?.visa || "Local (TW)",
+    company,
+    role,
+    comp,
+    location,
+    workMode,
+    jdSummary: String(jdSummary || "").trim().slice(0, 4000),
     cvVersion: String(pending?.cvVersion || "").trim(),
     appliedDate: pending?.appliedDate || getTodayLocalYmd(),
     ...(pending?.coverLetter ? { coverLetter: pending.coverLetter } : {}),
@@ -6750,8 +7132,16 @@ async function handle104ApplyDonePage() {
   scrapedCache = {
     ...doneScraped,
     link: snapshot.link,
+    region: snapshot.region,
+    visa: snapshot.visa,
+    source: "104",
+    status: "Applied",
     company: snapshot.company || doneScraped.company,
     role: snapshot.role || doneScraped.role,
+    rawSalary: snapshot.comp,
+    location: snapshot.location,
+    workMode: snapshot.workMode,
+    jdText: snapshot.jdSummary,
   };
 
   const res = await sync104AppliedToSheet(snapshot);
@@ -7308,7 +7698,7 @@ function renderYouratorApplyHelper() {
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <span style="font-weight:700;color:#1E3A8A;">Job Tracker</span>
           <span style="padding:2px 7px;border-radius:999px;background:#f1f5f9;color:#64748b;font-size:11px;">尚無 MCP 自薦信草稿</span>
-          <span style="font-size:11px;color:#64748b;">（此職缺尚未建檔）</span>
+          <span style="font-size:11px;color:#64748b;">（尚未建檔，送出後將自動新增為 Applied）</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
           <button type="button" id="jts-modal-open-drawer-btn" style="padding:4px 9px;border-radius:5px;border:none;background:#1E3A8A;color:#fff;font-size:11px;font-weight:600;cursor:pointer;">+ Track Job</button>
@@ -7542,8 +7932,15 @@ function snapshotYouratorApplyPage(textareaEl) {
 
   const snapshot = {
     link,
+    source: "Yourator",
+    region: scraped.region || "TW",
+    visa: scraped.visa || "Local (TW)",
     company: scraped.company || cachedRecord?.company || "",
     role: scraped.role || cachedRecord?.role || "",
+    comp: scraped.rawSalary || "",
+    location: scraped.location || "",
+    workMode: scraped.workMode || "Onsite",
+    jdSummary: String(scraped.jdText || "").trim().slice(0, 4000),
     cvVersion,
     cvVersionSource: domCvVersion
       ? "page"
@@ -7666,6 +8063,7 @@ async function syncYouratorAppliedToSheet(snapshot, { force = false } = {}) {
   const appliedDate = snapshot?.appliedDate || getTodayLocalYmd();
   const cvVersion = String(snapshot?.cvVersion || "").trim();
   const coverLetter = String(snapshot?.coverLetter || "").trim();
+  const lastSynced = new Date().toLocaleString("zh-TW", { hour12: false });
 
   showJtsToast({
     id: "apply-sync",
@@ -7675,35 +8073,145 @@ async function syncYouratorAppliedToSheet(snapshot, { force = false } = {}) {
   });
 
   try {
+    const jobId =
+      snapshot?.jobId || extractYouratorJobIdFromUrl(canonicalUrl);
+    const cachedJob = jobId
+      ? await loadYouratorJobPageCacheAsync(jobId)
+      : null;
+    const sameScrapedCache =
+      scrapedCache && normalizeJobUrl(scrapedCache.link || "") === normUrl
+        ? scrapedCache
+        : null;
+    const enrichedSnapshot = {
+      link: canonicalUrl,
+      source: snapshot?.source || sameScrapedCache?.source || "Yourator",
+      region:
+        snapshot?.region || sameScrapedCache?.region || cachedJob?.region || "TW",
+      visa:
+        snapshot?.visa ||
+        sameScrapedCache?.visa ||
+        cachedJob?.visa ||
+        "Local (TW)",
+      company:
+        snapshot?.company ||
+        sameScrapedCache?.company ||
+        cachedJob?.company ||
+        "",
+      role: snapshot?.role || sameScrapedCache?.role || cachedJob?.role || "",
+      comp:
+        snapshot?.comp ||
+        snapshot?.rawSalary ||
+        sameScrapedCache?.rawSalary ||
+        cachedJob?.rawSalary ||
+        "",
+      location:
+        snapshot?.location ||
+        sameScrapedCache?.location ||
+        cachedJob?.location ||
+        "",
+      workMode:
+        snapshot?.workMode ||
+        sameScrapedCache?.workMode ||
+        cachedJob?.workMode ||
+        "Onsite",
+      jdSummary:
+        snapshot?.jdSummary ||
+        snapshot?.jdText ||
+        sameScrapedCache?.jdText ||
+        cachedJob?.jdText ||
+        "",
+      cvVersion,
+      appliedDate,
+      coverLetter,
+    };
+    const fallbackRecord = buildAppliedFallbackRecord(enrichedSnapshot, {
+      source: "Yourator",
+      region: "TW",
+      visa: "Local (TW)",
+      link: canonicalUrl,
+      lastSynced,
+    });
+    const canAutoCreate = Boolean(
+      fallbackRecord.link || fallbackRecord.company || fallbackRecord.role,
+    );
+
     const message = {
       type: "MARK_JOB_APPLIED",
       link: canonicalUrl,
       url: canonicalUrl,
-      company: snapshot?.company || "",
-      role: snapshot?.role || "",
+      company: enrichedSnapshot.company,
+      role: enrichedSnapshot.role,
       status: "Applied",
       appliedDate,
       cvVersion,
-      lastSynced: new Date().toLocaleString("zh-TW", { hour12: false }),
+      lastSynced,
     };
     if (coverLetter) {
       message.coverLetter = coverLetter;
     }
+    if (canAutoCreate) {
+      message.createIfMissing = true;
+      message.fallbackRecord = fallbackRecord;
+    }
 
-    const res = await sendRuntimeMessage(message);
+    let res = await sendRuntimeMessage(message);
+    let wasAutoCreated = Boolean(res?.ok && res.created);
+
+    // Backward-compatibility fallback when deployed Apps Script hasn't added createIfMissing yet
+    if (
+      canAutoCreate &&
+      (res?.notFound || (res?.ok && res.found === false && !res.created))
+    ) {
+      showJtsToast({
+        id: "apply-sync",
+        variant: "info",
+        message: "⏳ 此職缺尚未建檔，正在自動新增並同步 Applied 至 Google Sheet...",
+        durationMs: 0,
+      });
+      const saveRes = await sendRuntimeMessage({
+        type: "SAVE_JOB",
+        record: fallbackRecord,
+      });
+      if (saveRes?.ok && saveRes.rowIndex) {
+        wasAutoCreated = true;
+        res = {
+          ok: true,
+          created: true,
+          rowIndex: saveRes.rowIndex,
+          tier: saveRes.tier ?? "",
+          totalScore: saveRes.totalScore ?? "",
+          record: {
+            ...fallbackRecord,
+            rowIndex: saveRes.rowIndex,
+            tier: saveRes.tier ?? "",
+            totalScore: saveRes.totalScore ?? "",
+          },
+        };
+      } else {
+        showJtsToast({
+          id: "apply-sync",
+          variant: "error",
+          message: `⚠️ 自動建檔失敗：${(saveRes?.error || "未收到回應").slice(0, 90)}`,
+          actionLabel: "🔄 重試同步",
+          onAction: () =>
+            syncYouratorAppliedToSheet(enrichedSnapshot, { force: true }),
+          durationMs: 14000,
+        });
+        return saveRes;
+      }
+    }
 
     if (res?.ok && (res.record || res.rowIndex)) {
       if (normUrl) {
         markYouratorUrlSyncedInSession(normUrl);
       }
-      clearPendingYouratorApplySnapshot(
-        snapshot?.jobId || extractYouratorJobIdFromUrl(canonicalUrl),
-      );
+      clearPendingYouratorApplySnapshot(jobId);
 
       const currentPageNorm = normalizeJobUrl(getYouratorCanonicalJobUrl());
       const isSameJobPage = isYouratorJobPage() && normUrl === currentPageNorm;
       const updatedRecord = res.record || {
         ...(isSameJobPage ? currentRecord || {} : {}),
+        ...(wasAutoCreated ? fallbackRecord : {}),
         rowIndex: res.rowIndex,
         tier: res.tier,
         totalScore: res.totalScore,
@@ -7716,6 +8224,23 @@ async function syncYouratorAppliedToSheet(snapshot, { force = false } = {}) {
         updatedRecord.cvVersion || cvVersion || "",
       ).trim();
 
+      if (!isSameJobPage) {
+        scrapedCache = {
+          ...(scrapedCache || {}),
+          link: canonicalUrl,
+          region: updatedRecord.region || fallbackRecord.region,
+          visa: updatedRecord.visa || fallbackRecord.visa,
+          source: updatedRecord.source || fallbackRecord.source,
+          status: "Applied",
+          company: updatedRecord.company || fallbackRecord.company,
+          role: updatedRecord.role || fallbackRecord.role,
+          rawSalary: updatedRecord.comp || fallbackRecord.comp,
+          location: updatedRecord.location || fallbackRecord.location,
+          workMode: updatedRecord.workMode || fallbackRecord.workMode,
+          jdText: updatedRecord.jdSummary || fallbackRecord.jdSummary,
+        };
+      }
+
       if (isSameJobPage) {
         currentRecord = updatedRecord;
         currentRecordUrl = normUrl;
@@ -7724,9 +8249,13 @@ async function syncYouratorAppliedToSheet(snapshot, { force = false } = {}) {
         if (youratorApplyState.badgeResetTimer) {
           clearTimeout(youratorApplyState.badgeResetTimer);
         }
-        const badgeLabel = resolvedCv
-          ? `✓ 已同步 Applied (${resolvedCv})`
-          : "✓ 已同步 Applied 至 Sheet";
+        const badgeLabel = wasAutoCreated
+          ? resolvedCv
+            ? `✓ 已自動建檔 Applied (${resolvedCv})`
+            : "✓ 已自動建檔並同步 Applied"
+          : resolvedCv
+            ? `✓ 已同步 Applied (${resolvedCv})`
+            : "✓ 已同步 Applied 至 Sheet";
         injectButton(badgeLabel, true, "#059669");
         youratorApplyState.badgeResetTimer = setTimeout(() => {
           youratorApplyState.badgeResetTimer = null;
@@ -7744,38 +8273,50 @@ async function syncYouratorAppliedToSheet(snapshot, { force = false } = {}) {
         if (drawer && drawer.style.display !== "none" && scrapedCache) {
           renderDrawerForm(drawer);
         }
+      } else {
+        currentRecord = updatedRecord;
+        currentRecordUrl = normUrl;
+        sheetLookupUrl = normUrl;
       }
 
       const rowIndexLabel = updatedRecord.rowIndex
         ? `第 ${updatedRecord.rowIndex} 列`
         : "Sheet";
       const cvSuffix = resolvedCv ? ` (${resolvedCv})` : "";
-      showJtsToast({
-        id: "apply-sync",
-        variant: "success",
-        message: `✓ 已同步 Applied${cvSuffix}（${rowIndexLabel} · ${appliedDate}）`,
-        durationMs: 7000,
-      });
+      if (wasAutoCreated) {
+        showJtsToast({
+          id: "apply-sync",
+          variant: "success",
+          message: `✓ 此職缺尚未建檔，已自動新增並同步 Applied${cvSuffix}（${rowIndexLabel} · ${appliedDate}）`,
+          actionLabel: "✏️ 檢視 / 編輯",
+          onAction: () => openDrawer({ skipScrape: true }),
+          durationMs: 10000,
+        });
+      } else {
+        showJtsToast({
+          id: "apply-sync",
+          variant: "success",
+          message: `✓ 已同步 Applied${cvSuffix}（${rowIndexLabel} · ${appliedDate}）`,
+          durationMs: 7000,
+        });
+      }
       return res;
     }
 
     if (res?.notFound || (res?.ok && res.found === false)) {
-      const jobId =
-        snapshot?.jobId || extractYouratorJobIdFromUrl(canonicalUrl);
       clearPendingYouratorApplySnapshot(jobId);
-      const cachedJob = loadYouratorJobPageCache(jobId);
       scrapedCache = {
         link: canonicalUrl,
-        region: cachedJob?.region || "TW",
-        visa: cachedJob?.visa || "Local (TW)",
+        region: fallbackRecord.region,
+        visa: fallbackRecord.visa,
         source: "Yourator",
         status: "Applied",
-        role: snapshot?.role || cachedJob?.role || "",
-        company: snapshot?.company || cachedJob?.company || "",
-        rawSalary: cachedJob?.rawSalary || "",
-        location: cachedJob?.location || "",
-        jdText: cachedJob?.jdText || "",
-        workMode: cachedJob?.workMode || "Onsite",
+        role: fallbackRecord.role,
+        company: fallbackRecord.company,
+        rawSalary: fallbackRecord.comp,
+        location: fallbackRecord.location,
+        jdText: fallbackRecord.jdSummary,
+        workMode: fallbackRecord.workMode,
       };
       showJtsToast({
         id: "apply-sync",
@@ -7789,6 +8330,7 @@ async function syncYouratorAppliedToSheet(snapshot, { force = false } = {}) {
             appliedDate,
             cvVersion,
             coverLetter,
+            skipScrape: !isYouratorJobPage(),
           }),
         durationMs: 18000,
       });
@@ -8091,12 +8633,20 @@ window.__jobTrackerSnapshotYouratorApply = () => {
 };
 
 window.__jobTrackerTestYouratorAppliedSync = async (overrides = {}) => {
+  const scraped = isYouratorCheckResumePage() ? null : scrapeCurrentPage();
   const base = isYouratorCheckResumePage()
     ? window.__jobTrackerSnapshotYouratorApply()
     : {
         link: getYouratorCanonicalJobUrl(),
-        company: scrapeCurrentPage().company || "",
-        role: scrapeCurrentPage().role || "",
+        source: "Yourator",
+        region: scraped?.region || "TW",
+        visa: scraped?.visa || "Local (TW)",
+        company: scraped?.company || "",
+        role: scraped?.role || "",
+        comp: scraped?.rawSalary || "",
+        location: scraped?.location || "",
+        workMode: scraped?.workMode || "Onsite",
+        jdSummary: String(scraped?.jdText || "").trim().slice(0, 4000),
         cvVersion: String(currentRecord?.cvVersion || "").trim(),
         appliedDate: getTodayLocalYmd(),
       };

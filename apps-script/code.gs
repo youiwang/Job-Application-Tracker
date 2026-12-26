@@ -735,7 +735,150 @@ function handleMarkApplied(sheet, payload) {
   });
 
   if (!targetRow || targetRow < 4) {
-    return { ok: false, notFound: true };
+    if (!payload.createIfMissing) {
+      return { ok: false, notFound: true };
+    }
+
+    const fallback =
+      payload.fallbackRecord &&
+      typeof payload.fallbackRecord === "object" &&
+      !Array.isArray(payload.fallbackRecord)
+        ? payload.fallbackRecord
+        : {};
+    const newRec = Object.assign({}, fallback);
+
+    const topLink = String(payload.link || payload.url || "").trim();
+    if (topLink) newRec.link = topLink;
+    if (payload.company !== undefined && payload.company !== null && String(payload.company).trim()) {
+      newRec.company = String(payload.company).trim();
+    }
+    if (payload.role !== undefined && payload.role !== null && String(payload.role).trim()) {
+      newRec.role = String(payload.role).trim();
+    }
+    newRec.status = String(payload.status || newRec.status || "Applied").trim() || "Applied";
+
+    const topCvVersion =
+      payload.cvVersion !== undefined && payload.cvVersion !== null
+        ? String(payload.cvVersion).trim()
+        : "";
+    if (topCvVersion) {
+      newRec.cvVersion = topCvVersion;
+    }
+
+    const topAppliedDate =
+      payload.appliedDate !== undefined && payload.appliedDate !== null
+        ? String(payload.appliedDate).trim()
+        : "";
+    const existingFallbackDate =
+      newRec.appliedDate !== undefined && newRec.appliedDate !== null
+        ? String(newRec.appliedDate).trim()
+        : "";
+    if (topAppliedDate) {
+      newRec.appliedDate = topAppliedDate;
+    } else if (existingFallbackDate) {
+      newRec.appliedDate = existingFallbackDate;
+    } else {
+      const tz = Session.getScriptTimeZone() || "Asia/Taipei";
+      newRec.appliedDate = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd");
+    }
+
+    const topCoverLetter =
+      payload.coverLetter !== undefined && payload.coverLetter !== null
+        ? String(payload.coverLetter).trim()
+        : "";
+    if (topCoverLetter) {
+      newRec.coverLetter = topCoverLetter;
+    }
+
+    newRec.lastSynced =
+      String(payload.lastSynced || newRec.lastSynced || "").trim() ||
+      new Date().toLocaleString("zh-TW", { hour12: false });
+
+    const hasLink = String(newRec.link || "").trim() !== "";
+    const hasCompany = String(newRec.company || "").trim() !== "";
+    const hasRole = String(newRec.role || "").trim() !== "";
+    if (!hasLink && !hasCompany && !hasRole) {
+      return {
+        ok: false,
+        notFound: true,
+        error: "缺少職缺基本資訊，無法自動建檔",
+      };
+    }
+    if (!hasCompany) {
+      newRec.company = String(newRec.role || newRec.link || "").trim();
+    }
+
+    const lookup = buildRowLookupMaps(sheet);
+    const insertRow =
+      lookup.emptyRows.length > 0
+        ? lookup.emptyRows.shift()
+        : Math.max(lookup.nextAppendRow, 4);
+    if (insertRow > sheet.getMaxRows()) {
+      sheet.insertRowsAfter(sheet.getMaxRows(), insertRow - sheet.getMaxRows());
+    }
+
+    if (
+      newRec.companyHealth !== undefined &&
+      newRec.companyHealth !== null &&
+      String(newRec.companyHealth).trim() !== ""
+    ) {
+      ensureCompanyHealthColumn(sheet);
+    } else if (
+      newRec.postingFreshness !== undefined &&
+      newRec.postingFreshness !== null &&
+      String(newRec.postingFreshness).trim() !== ""
+    ) {
+      ensurePostingFreshnessColumn(sheet);
+    } else if (
+      newRec.coverLetter !== undefined &&
+      newRec.coverLetter !== null &&
+      String(newRec.coverLetter).trim() !== ""
+    ) {
+      ensureCoverLetterColumn(sheet);
+    }
+
+    sanitizeVisa(newRec);
+
+    const maxCols = sheet.getMaxColumns();
+    for (const [key, colIdx] of Object.entries(COLS)) {
+      if (key === "tier" || key === "totalScore" || key === "rowIndex") continue;
+      if (colIdx > maxCols) continue;
+      if (newRec[key] !== undefined && newRec[key] !== null && newRec[key] !== "") {
+        try {
+          sheet.getRange(insertRow, colIdx).setValue(newRec[key]);
+        } catch (cellErr) {
+          return {
+            ok: false,
+            error: `寫入欄位 ${key} (第 ${insertRow} 列第 ${colIdx} 欄, 值="${String(newRec[key]).slice(0, 60)}") 失敗: ${cellErr.message}`,
+          };
+        }
+      }
+    }
+
+    ensureRowFormulas(sheet, insertRow);
+    SpreadsheetApp.flush();
+    const finalCreatedRow = sortApplicationsSheet(sheet, insertRow);
+
+    const createdColCount = Math.min(sheet.getMaxColumns(), MAX_TRACKED_COLS);
+    const createdRowValues = sheet
+      .getRange(finalCreatedRow, 1, 1, createdColCount)
+      .getValues()[0];
+    const createdRecord = { rowIndex: finalCreatedRow };
+    for (const [key, colIdx] of Object.entries(COLS)) {
+      createdRecord[key] = colIdx <= createdColCount ? createdRowValues[colIdx - 1] : "";
+    }
+
+    return {
+      ok: true,
+      action: "markApplied",
+      found: false,
+      created: true,
+      rowIndex: finalCreatedRow,
+      tier: createdRecord.tier,
+      totalScore: createdRecord.totalScore,
+      appliedDateWritten: Boolean(String(newRec.appliedDate || "").trim()),
+      record: createdRecord,
+    };
   }
 
   const nextStatus = String(payload.status || "Applied").trim() || "Applied";
